@@ -1,0 +1,7 @@
+# Replace api.example.com with your domain/subdomain for automatic Let's Encrypt HTTPS.
+# For temporary IP-only HTTP testing (not recommended for production), replace with ":80".
+api.example.com {
+    encode gzip
+    reverse_proxy 127.0.0.1:4000
+}
+

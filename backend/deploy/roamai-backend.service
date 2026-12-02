@@ -1,0 +1,22 @@
+[Unit]
+Description=RoamAI Node/Express Backend
+After=network.target
+
+[Service]
+Type=simple
+User=roamai
+Group=roamai
+WorkingDirectory=/opt/roamai/backend
+EnvironmentFile=/opt/roamai/backend/.env
+ExecStart=/usr/bin/node /opt/roamai/backend/dist/server.js
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=roamai-backend
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+
