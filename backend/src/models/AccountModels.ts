@@ -6,10 +6,14 @@ import type {
   PrivacyPreferencesDTO,
   SupportTicketCategory,
   SupportTicketDTO,
+  SupportTicketPriority,
+  SupportTicketReplyDTO,
+  SupportTicketStatus,
   UserAuthMethod,
   UserProfileDTO,
   UserSessionDTO,
   UserTravelPreferencesDTO,
+  UserUsageLimitOverrideDTO,
 } from "../types/shared.js";
 
 /**
@@ -33,6 +37,11 @@ export interface UserProfileDocument extends Document {
   passwordHash: string | null;
   passwordResetCodeHash: string | null;
   passwordResetExpiresAt: Date | null;
+  isSuspended: boolean;
+  suspendedAt: Date | null;
+  suspendedReason: string | null;
+  suspendedByAdminId: string | null;
+  usageLimitOverrides: UserUsageLimitOverrideDTO;
   isDeleted: boolean;
   deletedAt: Date | null;
   schemaVersion: number;
@@ -63,6 +72,14 @@ const UserProfileSchema = new Schema<UserProfileDocument>(
     passwordHash: { type: String, default: null },
     passwordResetCodeHash: { type: String, default: null },
     passwordResetExpiresAt: { type: Date, default: null },
+    isSuspended: { type: Boolean, default: false, index: true },
+    suspendedAt: { type: Date, default: null },
+    suspendedReason: { type: String, default: null },
+    suspendedByAdminId: { type: String, default: null },
+    usageLimitOverrides: {
+      type: Schema.Types.Mixed,
+      default: { dailyGenerationLimit: null, dailyAssistantLimit: null },
+    },
     isDeleted: { type: Boolean, default: false, index: true },
     deletedAt: { type: Date, default: null },
     schemaVersion: { type: Number, default: 1 },
@@ -436,7 +453,16 @@ export interface SupportTicketDocument extends Document {
   attachmentDataUri: string | null;
   diagnosticsIncluded: boolean;
   diagnosticsSummary: Record<string, string> | null;
-  status: "submitted" | "in_review" | "resolved";
+  status: SupportTicketStatus;
+  priority: SupportTicketPriority;
+  assignedAdminId: string | null;
+  replies: SupportTicketReplyDTO[];
+  internalNotes: {
+    noteId: string;
+    adminId: string;
+    body: string;
+    createdAt: string;
+  }[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -465,8 +491,53 @@ const SupportTicketSchema = new Schema<SupportTicketDocument>(
     diagnosticsSummary: { type: Schema.Types.Mixed, default: null },
     status: {
       type: String,
-      enum: ["submitted", "in_review", "resolved"],
+      enum: [
+        "submitted",
+        "open",
+        "in_review",
+        "in_progress",
+        "awaiting_user",
+        "resolved",
+        "closed",
+      ],
       default: "submitted",
+      index: true,
+    },
+    priority: {
+      type: String,
+      enum: ["low", "medium", "high", "urgent"],
+      default: "medium",
+      index: true,
+    },
+    assignedAdminId: { type: String, default: null, index: true },
+    replies: {
+      type: [
+        new Schema(
+          {
+            replyId: { type: String, required: true },
+            authorRole: { type: String, enum: ["admin", "user"], required: true },
+            authorLabel: { type: String, required: true },
+            body: { type: String, required: true },
+            createdAt: { type: String, required: true },
+          },
+          { _id: false }
+        ),
+      ],
+      default: [],
+    },
+    internalNotes: {
+      type: [
+        new Schema(
+          {
+            noteId: { type: String, required: true },
+            adminId: { type: String, required: true },
+            body: { type: String, required: true },
+            createdAt: { type: String, required: true },
+          },
+          { _id: false }
+        ),
+      ],
+      default: [],
     },
   },
   { timestamps: true }
@@ -490,6 +561,9 @@ export function toSupportTicketDTO(
     diagnosticsIncluded: Boolean(doc.diagnosticsIncluded),
     diagnosticsSummary: doc.diagnosticsSummary ?? null,
     status: doc.status ?? "submitted",
+    priority: doc.priority ?? "medium",
+    assignedAdminId: doc.assignedAdminId ?? null,
+    replies: Array.isArray(doc.replies) ? doc.replies : [],
     createdAt:
       doc.createdAt instanceof Date
         ? doc.createdAt.toISOString()

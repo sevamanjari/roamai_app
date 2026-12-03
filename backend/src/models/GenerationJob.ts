@@ -54,7 +54,7 @@ const GenerationJobSchema = new Schema<GenerationJobDocument>(
     itineraryId: { type: String },
     error: { type: Schema.Types.Mixed },
   },
-  { timestamps: true }
+  { timestamps: true, minimize: false }
 );
 
 GenerationJobSchema.index(

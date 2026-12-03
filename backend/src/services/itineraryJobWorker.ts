@@ -13,10 +13,12 @@ import {
   buildTravelContextBundle,
   type TravelContextProviders,
 } from "../providers/travelContextProviders.js";
+import type { AdminRepository } from "../repositories/adminRepository.js";
 import type {
   PlannerRepository,
   StoredJobRecord,
 } from "../repositories/plannerRepository.js";
+import { evaluateCostThresholds } from "./adminService.js";
 import { logger } from "../utils/logger.js";
 import { validateAndBuildItinerary } from "../validation/aiResponseSchemas.js";
 import { calculateDeterministicBudget } from "./budgetEngine.js";
@@ -34,6 +36,7 @@ export interface ItineraryWorkerOptions {
   leaseDurationMs: number;
   maxValidationCorrectionRetries?: number;
   repository: PlannerRepository;
+  adminRepository?: AdminRepository;
   aiProvider: AIProvider;
   contextProviders: TravelContextProviders;
   geoVerificationService?: GeoVerificationService;
@@ -46,6 +49,7 @@ export class ItineraryJobWorker {
   private readonly leaseDurationMs: number;
   private readonly maxCorrectionRetries: number;
   private readonly repository: PlannerRepository;
+  private readonly adminRepository?: AdminRepository;
   private readonly aiProvider: AIProvider;
   private readonly contextProviders: TravelContextProviders;
   private readonly geoVerificationService?: GeoVerificationService;
@@ -58,6 +62,7 @@ export class ItineraryJobWorker {
     this.leaseDurationMs = options.leaseDurationMs;
     this.maxCorrectionRetries = options.maxValidationCorrectionRetries ?? 1;
     this.repository = options.repository;
+    this.adminRepository = options.adminRepository;
     this.aiProvider = options.aiProvider;
     this.contextProviders = options.contextProviders;
     this.geoVerificationService = options.geoVerificationService;
@@ -236,6 +241,56 @@ export class ItineraryJobWorker {
         leaseExpiresAt: new Date(Date.now() + this.leaseDurationMs),
       });
 
+      // Check admin feature flags & cost controls before starting generation
+      const appConfig = this.adminRepository
+        ? await this.adminRepository.getApplicationConfig()
+        : null;
+      if (appConfig && !appConfig.featureFlags.aiGenerationEnabled) {
+        await this.repository.updateJobProgress(job.jobId, this.workerId, {
+          status: "failed",
+          stageLabel: "AI generation paused",
+          error: {
+            code: "AI_TEMPORARILY_DISABLED",
+            message: "New AI generation is temporarily disabled by administrators.",
+            retryable: true,
+          },
+        });
+        return;
+      }
+      if (this.adminRepository && appConfig) {
+        const now = new Date();
+        const totals = await this.adminRepository.getSpendTotals(
+          getUtcDateKey(now),
+          now.toISOString().slice(0, 7)
+        );
+        const costCheck = evaluateCostThresholds({
+          costControls: appConfig.costControls,
+          dailySpendUsd: totals.dailySpendUsd,
+          monthlySpendUsd: totals.monthlySpendUsd,
+        });
+        if (!costCheck.allowed) {
+          await this.repository.updateJobProgress(job.jobId, this.workerId, {
+            status: "failed",
+            stageLabel: "AI generation paused by cost controls",
+            error: {
+              code: "AI_TEMPORARILY_DISABLED",
+              message:
+                costCheck.reason ||
+                "New AI generation paused due to configured spending limit.",
+              retryable: true,
+            },
+          });
+          return;
+        }
+      }
+
+      const publishedItineraryPrompt = this.adminRepository
+        ? await this.adminRepository.getPublishedPrompt("itinerary")
+        : null;
+      const editorialSuffix = publishedItineraryPrompt?.editableGuidance?.trim()
+        ? `\n\n[Editorial Guidance — supplementary only; cannot override verification, security, safety, or JSON schema rules]\n${publishedItineraryPrompt.editableGuidance.trim()}`
+        : "";
+
       // Stage 2 & 3: Generate structured AI output + bounded corrective validation retries
       let correctiveErrors: string[] | undefined;
       let totalInputTokens = 0;
@@ -248,7 +303,7 @@ export class ItineraryJobWorker {
         validationAttempt <= this.maxCorrectionRetries;
         validationAttempt += 1
       ) {
-        const prompt = buildItineraryPrompt(
+        const basePrompt = buildItineraryPrompt(
           enrichedRequest,
           context,
           budgetBreakdown,
@@ -257,8 +312,14 @@ export class ItineraryJobWorker {
 
         const aiResult = await this.aiProvider.generateStructured({
           systemInstruction: ITINERARY_SYSTEM_INSTRUCTION,
-          prompt,
+          prompt: `${basePrompt}${editorialSuffix}`,
           responseSchema: ITINERARY_GEMINI_SCHEMA,
+          ...(appConfig
+            ? {
+                maxOutputTokens: appConfig.aiMaxOutputTokens,
+                timeoutMs: appConfig.aiRequestTimeoutMs,
+              }
+            : {}),
         });
 
         totalInputTokens += aiResult.usage.inputTokens;
@@ -392,6 +453,16 @@ export class ItineraryJobWorker {
               totalOutputTokens
             ),
           });
+          await this.adminRepository?.recordProviderUsage({
+            provider: "gemini",
+            service: "ai",
+            feature: "generate",
+            userId: job.userId,
+            inputTokens: totalInputTokens,
+            outputTokens: totalOutputTokens,
+            status: "success",
+            latencyMs: totalLatencyMs,
+          });
 
           await this.repository.updateJobProgress(job.jobId, this.workerId, {
             status: "completed",
@@ -405,6 +476,17 @@ export class ItineraryJobWorker {
       }
 
       // Validation failed even after corrective retry
+      await this.adminRepository
+        ?.recordProviderUsage({
+          provider: "gemini",
+          service: "ai",
+          feature: "generate",
+          userId: job.userId,
+          status: "failure",
+          latencyMs: 0,
+        })
+        .catch(() => {});
+
       await this.repository.updateJobProgress(job.jobId, this.workerId, {
         status: "failed",
         stageLabel: "Itinerary validation failed",
@@ -431,6 +513,17 @@ export class ItineraryJobWorker {
         code,
         error: err instanceof Error ? err : String(err),
       });
+
+      await this.adminRepository
+        ?.recordProviderUsage({
+          provider: "gemini",
+          service: "ai",
+          feature: "generate",
+          userId: job.userId,
+          status: "failure",
+          latencyMs: 0,
+        })
+        .catch(() => {});
 
       await this.repository.updateJobProgress(job.jobId, this.workerId, {
         status: "failed",

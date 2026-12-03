@@ -2,11 +2,35 @@ import {
   CURATED_DESTINATIONS,
   DURATION_OPTIONS,
 } from "../data/destinations";
+import type { RemoteDestinationItemDTO } from "../types/aiItinerary";
 import type {
   DailyExpenseEstimate,
   Destination,
   DestinationFilters,
 } from "../types/destination";
+import { mergeRemoteDestinations } from "../utils/platformHelpers";
+import { getApiBaseUrl } from "./backendClient";
+
+const DESTINATIONS_CACHE_KEY = "@roamai_destinations_cache_v1";
+
+interface AsyncStorageLike {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+}
+
+function getOptionalAsyncStorage(): AsyncStorageLike | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require("@react-native-async-storage/async-storage");
+    const store = mod?.default ?? mod;
+    if (typeof store?.getItem === "function" && typeof store?.setItem === "function") {
+      return store as AsyncStorageLike;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export const DEFAULT_DESTINATION_FILTERS: DestinationFilters = {
   searchQuery: "",
@@ -43,8 +67,49 @@ export function formatDailyExpenseRange(
  * Swap internal data reads with API client calls when connecting a remote catalogue.
  */
 export const DestinationService = {
+  async loadCachedDestinations(): Promise<Destination[] | null> {
+    const store = getOptionalAsyncStorage();
+    if (!store) return null;
+    try {
+      const raw = await store.getItem(DESTINATIONS_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as RemoteDestinationItemDTO[];
+      return mergeRemoteDestinations(parsed, true, CURATED_DESTINATIONS);
+    } catch {
+      return null;
+    }
+  },
+
   async fetchDestinations(): Promise<Destination[]> {
-    return CURATED_DESTINATIONS;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const response = await fetch(`${getApiBaseUrl()}/api/destinations`, {
+        method: "GET",
+        signal: controller.signal,
+      });
+      const json = await response.json().catch(() => null);
+      if (response.ok && json?.success && json?.data) {
+        const remoteEnabled = Boolean(json.data.remoteEnabled);
+        const items = Array.isArray(json.data.items)
+          ? (json.data.items as RemoteDestinationItemDTO[])
+          : [];
+        if (remoteEnabled && items.length > 0) {
+          const store = getOptionalAsyncStorage();
+          if (store) {
+            await store
+              .setItem(DESTINATIONS_CACHE_KEY, JSON.stringify(items))
+              .catch(() => {});
+          }
+        }
+        return mergeRemoteDestinations(items, remoteEnabled, CURATED_DESTINATIONS);
+      }
+      return (await this.loadCachedDestinations()) ?? CURATED_DESTINATIONS;
+    } catch {
+      return (await this.loadCachedDestinations()) ?? CURATED_DESTINATIONS;
+    } finally {
+      clearTimeout(timer);
+    }
   },
 
   async getDestinationById(id: string): Promise<Destination | null> {

@@ -90,7 +90,9 @@ export default function GenerationProgressView({
           <ActivityIndicator size="small" color={colors.ai} />
           <View style={{ flex: 1 }}>
             <Text style={[typography.h2, { color: colors.textPrimary }]}>
-              Building your itinerary
+              {job.status === "completed"
+                ? "Opening your itinerary..."
+                : "Building your itinerary"}
             </Text>
             <Text
               style={[

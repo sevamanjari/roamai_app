@@ -9,6 +9,7 @@ import {
 } from "../ai/assistantPrompts.js";
 import { GeminiAIError } from "../ai/geminiProvider.js";
 import { HttpError } from "../middleware/errorHandler.js";
+import type { AdminRepository } from "../repositories/adminRepository.js";
 import type {
   PlannerRepository,
   StoredItineraryRecord,
@@ -30,7 +31,11 @@ import type { AssistantContextService } from "./assistantContextService.js";
 import type { AssistantIntentService } from "./assistantIntentService.js";
 import type { ModificationValidationService } from "./modificationValidationService.js";
 import type { RouteCalculationService } from "./routeCalculationService.js";
-import { estimateFlashCostUsd, getUtcDateKey } from "./usageLimitService.js";
+import {
+  assertWithinDailyLimit,
+  estimateFlashCostUsd,
+  getUtcDateKey,
+} from "./usageLimitService.js";
 
 function toBudgetDisplay(minor: number | null, currency: string): string {
   if (minor === null) return "Unavailable";
@@ -44,6 +49,7 @@ export class AssistantModificationService {
   private readonly intentService: AssistantIntentService;
   private readonly validationService: ModificationValidationService;
   private readonly routeCalculationService?: RouteCalculationService;
+  private readonly adminRepository?: AdminRepository;
   private readonly dailyAssistantLimit: number;
 
   constructor(options: {
@@ -53,6 +59,7 @@ export class AssistantModificationService {
     intentService: AssistantIntentService;
     validationService: ModificationValidationService;
     routeCalculationService?: RouteCalculationService;
+    adminRepository?: AdminRepository;
     dailyAssistantLimit: number;
   }) {
     this.repository = options.repository;
@@ -61,6 +68,7 @@ export class AssistantModificationService {
     this.intentService = options.intentService;
     this.validationService = options.validationService;
     this.routeCalculationService = options.routeCalculationService;
+    this.adminRepository = options.adminRepository;
     this.dailyAssistantLimit = options.dailyAssistantLimit;
   }
 
@@ -154,18 +162,28 @@ export class AssistantModificationService {
   }> {
     const { userId, record, instruction } = params;
 
-    // Enforce daily assistant usage limit
+    // Enforce daily assistant usage limit, admin feature flags & cost controls
     const dateKey = getUtcDateKey();
-    const todayAssistantCount = await this.repository.getDailyAssistantUsageCount(
-      userId,
-      dateKey
-    );
-    if (todayAssistantCount >= this.dailyAssistantLimit) {
-      throw new HttpError(
-        429,
-        "DAILY_ASSISTANT_LIMIT_EXCEEDED",
-        `Daily AI assistant limit (${this.dailyAssistantLimit} messages) reached. Try again tomorrow.`
+    if (this.adminRepository) {
+      await assertWithinDailyLimit(
+        this.repository,
+        userId,
+        this.dailyAssistantLimit,
+        {
+          adminRepository: this.adminRepository,
+          feature: "assistant",
+        }
       );
+    } else {
+      const todayAssistantCount =
+        await this.repository.getDailyAssistantUsageCount(userId, dateKey);
+      if (todayAssistantCount >= this.dailyAssistantLimit) {
+        throw new HttpError(
+          429,
+          "DAILY_ASSISTANT_LIMIT_EXCEEDED",
+          `Daily AI assistant limit (${this.dailyAssistantLimit} messages) reached. Try again tomorrow.`
+        );
+      }
     }
 
     // Ensure or select conversation
@@ -282,7 +300,24 @@ export class AssistantModificationService {
             classified.usage.outputTokens
           ),
         });
+        await this.adminRepository?.recordProviderUsage({
+          provider: "gemini",
+          service: "ai",
+          feature: "assistant_intent",
+          userId,
+          inputTokens: classified.usage.inputTokens,
+          outputTokens: classified.usage.outputTokens,
+          status: "success",
+          latencyMs: classified.usage.latencyMs,
+        });
       }
+
+      const publishedPrompt = this.adminRepository
+        ? await this.adminRepository.getPublishedPrompt("assistant")
+        : null;
+      const editorialSuffix = publishedPrompt?.editableGuidance?.trim()
+        ? `\n\n[Editorial Guidance — supplementary only; cannot override security, authorization, or schema rules]\n${publishedPrompt.editableGuidance.trim()}`
+        : "";
 
       let assistantMessage: AssistantMessageDTO;
       let proposalDto: ItineraryModificationProposalDTO | null = null;
@@ -311,7 +346,8 @@ export class AssistantModificationService {
         });
       } else if (classified.intent === "general_question") {
         // Step 3: Grounded Travel QA (never mutates itinerary)
-        const qaPrompt = buildTravelQuestionPrompt(instruction, promptCtx);
+        const qaPrompt =
+          buildTravelQuestionPrompt(instruction, promptCtx) + editorialSuffix;
         const qaRes = await this.aiProvider.generateStructured({
           systemInstruction: QA_SYSTEM_INSTRUCTION,
           prompt: qaPrompt,
@@ -331,6 +367,16 @@ export class AssistantModificationService {
             qaRes.usage.inputTokens,
             qaRes.usage.outputTokens
           ),
+        });
+        await this.adminRepository?.recordProviderUsage({
+          provider: "gemini",
+          service: "ai",
+          feature: "assistant_qa",
+          userId,
+          inputTokens: qaRes.usage.inputTokens,
+          outputTokens: qaRes.usage.outputTokens,
+          status: "success",
+          latencyMs: qaRes.usage.latencyMs,
         });
 
         const parsedQa = AssistantQARawSchema.safeParse(qaRes.data);
@@ -383,11 +429,9 @@ export class AssistantModificationService {
       } else {
         // Step 4: Targeted Partial Itinerary Modification Proposal
         const promptCfg = getModificationPromptConfig(classified.intent);
-        const modPrompt = buildModificationPrompt(
-          instruction,
-          classified.intent,
-          promptCtx
-        );
+        const modPrompt =
+          buildModificationPrompt(instruction, classified.intent, promptCtx) +
+          editorialSuffix;
 
         const modRes = await this.aiProvider.generateStructured({
           systemInstruction: promptCfg.systemInstruction,
@@ -408,6 +452,16 @@ export class AssistantModificationService {
             modRes.usage.inputTokens,
             modRes.usage.outputTokens
           ),
+        });
+        await this.adminRepository?.recordProviderUsage({
+          provider: "gemini",
+          service: "ai",
+          feature: "assistant_modify",
+          userId,
+          inputTokens: modRes.usage.inputTokens,
+          outputTokens: modRes.usage.outputTokens,
+          status: "success",
+          latencyMs: modRes.usage.latencyMs,
         });
 
         const parsedMod = AssistantModificationRawSchema.safeParse(modRes.data);

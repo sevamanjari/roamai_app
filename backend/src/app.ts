@@ -18,13 +18,19 @@ import {
   defaultTravelContextProviders,
   type TravelContextProviders,
 } from "./providers/travelContextProviders.js";
+import {
+  createAdminRepository,
+  type AdminRepository,
+} from "./repositories/adminRepository.js";
 import type { PlannerRepository } from "./repositories/plannerRepository.js";
 import { createAccountRouter } from "./routes/accountRoutes.js";
+import { createAdminRouter } from "./routes/adminRoutes.js";
 import { createAIRouter } from "./routes/aiRoutes.js";
 import { createAssistantRouter } from "./routes/assistantRoutes.js";
 import { createAuthRouter } from "./routes/authRoutes.js";
 import { createBudgetRouter } from "./routes/budgetRoutes.js";
 import { createItineraryRouter } from "./routes/itineraryRoutes.js";
+import { createPublicPlatformRouter } from "./routes/publicPlatformRoutes.js";
 import { createTripManagementRouter } from "./routes/tripManagementRoutes.js";
 import { createPlacesRouter } from "./routes/placesRoutes.js";
 import { createRoutesApiRouter } from "./routes/routesApiRoutes.js";
@@ -53,6 +59,7 @@ import { WeatherService } from "./services/weatherService.js";
 
 export interface CreateAppOptions {
   repository: PlannerRepository;
+  adminRepository?: AdminRepository;
   aiProvider?: AIProvider;
   geoProvider?: GeoProvider;
   weatherProvider?: WeatherProvider;
@@ -64,6 +71,8 @@ export interface CreateAppOptions {
 
 export function createApp(options: CreateAppOptions) {
   const env = options.env ?? envConfig;
+  const adminRepository =
+    options.adminRepository ?? createAdminRepository(options.repository);
   const aiProvider = options.aiProvider ?? new GeminiAIProvider();
   const geoProvider = options.geoProvider ?? createGeoProvider(env);
   const weatherProvider =
@@ -132,11 +141,13 @@ export function createApp(options: CreateAppOptions) {
     intentService: assistantIntentService,
     validationService: modificationValidationService,
     routeCalculationService,
+    adminRepository,
     dailyAssistantLimit: env.aiDailyAssistantLimit,
   });
 
   const worker = new ItineraryJobWorker({
     repository: options.repository,
+    adminRepository,
     aiProvider,
     contextProviders,
     geoVerificationService,
@@ -155,15 +166,25 @@ export function createApp(options: CreateAppOptions) {
   const app = express();
   app.set("trust proxy", 1);
   app.use(helmet());
-  app.use(
-    cors({
-      origin:
-        env.corsOrigin === "*"
-          ? true
-          : env.corsOrigin
+  const allowedOrigins =
+    env.corsOrigin === "*"
+      ? true
+      : Array.from(
+          new Set([
+            ...env.corsOrigin
               .split(",")
               .map((origin) => origin.trim())
               .filter(Boolean),
+            ...env.adminCorsOrigin
+              .split(",")
+              .map((origin) => origin.trim())
+              .filter(Boolean),
+          ])
+        );
+  app.use(
+    cors({
+      origin: allowedOrigins,
+      credentials: true,
     })
   );
   app.use(express.json({ limit: "256kb" }));
@@ -185,7 +206,10 @@ export function createApp(options: CreateAppOptions) {
 
   registerAuthTokenSecret(env.authTokenSecret);
   registerSessionValidator(async (userId, sessionId) => {
-    if (await options.repository.isAccountDeleted(userId)) {
+    if (
+      (await options.repository.isAccountDeleted(userId)) ||
+      (await adminRepository.isUserSuspended(userId))
+    ) {
       return false;
     }
     if (sessionId) {
@@ -199,6 +223,31 @@ export function createApp(options: CreateAppOptions) {
     createAuthRouter(options.repository, {
       nodeEnv: env.nodeEnv,
       authTokenSecret: env.authTokenSecret,
+      adminRepository,
+    })
+  );
+  app.use(
+    "/api/admin",
+    createAdminRouter({
+      adminRepository,
+      plannerRepository: options.repository,
+      adminTokenSecret: env.adminTokenSecret,
+      adminSessionTtlSeconds: env.adminSessionTtlSeconds,
+      adminMfaIssuer: env.adminMfaIssuer,
+      nodeEnv: env.nodeEnv,
+      aiConfigured: Boolean(env.geminiApiKey),
+      geoProviderName: geoProvider.policy.providerName,
+      weatherProviderName: weatherProvider.policy.providerName,
+      aiProvider,
+      pushSender: options.pushSender,
+      onJobQueued: kickWorker,
+    })
+  );
+  app.use(
+    "/api",
+    createPublicPlatformRouter({
+      adminRepository,
+      plannerRepository: options.repository,
     })
   );
   app.use(
@@ -225,6 +274,7 @@ export function createApp(options: CreateAppOptions) {
       aiProvider,
       contextProviders,
       repository: options.repository,
+      adminRepository,
       dailyLimit: env.aiDailyGenerationLimit,
       rateLimitWindowMs: env.aiRateLimitWindowMs,
       rateLimitMaxRequests: env.aiRateLimitMaxRequests,
@@ -299,6 +349,7 @@ export function createApp(options: CreateAppOptions) {
     "/api/itineraries",
     createItineraryRouter({
       repository: options.repository,
+      adminRepository,
       maxTripDays: env.aiMaxTripDays,
       dailyLimit: env.aiDailyGenerationLimit,
       maxJobAttempts: env.aiMaxRetries + 1,
@@ -312,5 +363,11 @@ export function createApp(options: CreateAppOptions) {
 
   app.use(errorHandler);
 
-  return { app, worker, weatherService, weatherMonitoringService };
+  return {
+    app,
+    worker,
+    weatherService,
+    weatherMonitoringService,
+    adminRepository,
+  };
 }

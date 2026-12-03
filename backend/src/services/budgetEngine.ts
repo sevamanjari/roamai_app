@@ -150,7 +150,8 @@ export function calculateDeterministicBudget(
         : distanceKm !== null
           ? distanceKm * roundTripMultiplier
           : null;
-    const fuelType = request.transport.vehicleDetails.fuelType || "petrol";
+    const vehicleDetails = request.transport?.vehicleDetails ?? {};
+    const fuelType = vehicleDetails.fuelType || "petrol";
     const vehicleCount = Math.max(1, overrides.vehicleCount ?? 1);
     const hasManualPrice =
       typeof overrides.manualFuelPricePerUnit === "number" &&
@@ -163,7 +164,7 @@ export function calculateDeterministicBudget(
       fuelBasis =
         "Unknown: verified road route distance unavailable; fuel/charging cost cannot be reliably computed.";
     } else if (fuelType === "electric") {
-      const evRange = Number(request.transport.vehicleDetails.evRangeKm);
+      const evRange = Number(vehicleDetails.evRangeKm);
       const distanceBasisNote =
         totalKmFromVerifiedRoute !== null
           ? "verified road distance"
@@ -175,7 +176,7 @@ export function calculateDeterministicBudget(
           : ""
       }).`;
     } else {
-      const mileageRaw = Number(request.transport.vehicleDetails.mileageKmPerUnit);
+      const mileageRaw = Number(vehicleDetails.mileageKmPerUnit);
       if (!Number.isFinite(mileageRaw) || mileageRaw <= 0) {
         fuelGroup = null;
         unknownCategories.push("fuel");
@@ -222,7 +223,7 @@ export function calculateDeterministicBudget(
   items.push({
     category: "fuel",
     label:
-      request.transport.vehicleDetails.fuelType === "electric"
+      request.transport?.vehicleDetails?.fuelType === "electric"
         ? "EV Charging / Energy"
         : "Fuel",
     groupAmount: fuelGroup,

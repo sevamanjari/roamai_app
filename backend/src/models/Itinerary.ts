@@ -31,7 +31,7 @@ const ItinerarySchema = new Schema<ItineraryDocument>(
     assumptions: { type: [String], default: [] },
     factualVerification: { type: Schema.Types.Mixed, required: true },
   },
-  { timestamps: true }
+  { timestamps: true, minimize: false }
 );
 
 ItinerarySchema.index({ userId: 1, createdAt: -1 });

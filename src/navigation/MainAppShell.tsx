@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { View, BackHandler, StyleSheet } from "react-native";
+import { View, Text, BackHandler, StyleSheet } from "react-native";
+import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useTheme } from "../theme";
@@ -33,10 +34,12 @@ import { OfflineDatabase } from "../services/offlineDatabase";
 import { OfflineStorageService } from "../services/offlineStorageService";
 import { SyncEngineService } from "../services/syncEngineService";
 import { NotificationService } from "../services/notificationService";
+import { PlatformService } from "../services/platformService";
 import type {
   AccountSettingsBundleDTO,
   ItineraryDetailTab,
   ManagedTripSummaryDTO,
+  PublicAppConfigDTO,
   StoredItineraryDTO,
   TravelStatisticsDTO,
 } from "../types/aiItinerary";
@@ -52,6 +55,7 @@ import {
   getClientTimezone,
   selectHomePriorityTrip,
 } from "../utils/tripLifecycleHelpers";
+import { evaluateAppConfigNotice } from "../utils/platformHelpers";
 
 interface MainAppShellProps {
   user: AuthUser;
@@ -87,6 +91,9 @@ export default function MainAppShell({
   const [drafts, setDrafts] = useState<TripDraftRecord[]>([]);
   const [settingsBundle, setSettingsBundle] =
     useState<AccountSettingsBundleDTO | null>(null);
+  const [publicConfig, setPublicConfig] = useState<PublicAppConfigDTO | null>(
+    null
+  );
   const [showEditProfile, setShowEditProfile] = useState(false);
   const [profileSubpage, setProfileSubpage] = useState<
     | "travel_prefs"
@@ -189,7 +196,8 @@ export default function MainAppShell({
       AIGenerationService.listItineraries(user).catch(() => null),
       TripDraftService.listDrafts(user).catch(() => []),
       AccountService.getSettingsBundle(user).catch(() => null),
-    ]).then(([hub, list, draftList, bundle]) => {
+      PlatformService.fetchPublicConfig().catch(() => null),
+    ]).then(([hub, list, draftList, bundle, pubCfg]) => {
       if (!active) return;
       if (hub) {
         setManagedTrips(hub.items);
@@ -197,10 +205,20 @@ export default function MainAppShell({
       }
       if (list) setItineraries(list);
       setDrafts(draftList);
+      if (pubCfg) setPublicConfig(pubCfg);
       if (bundle) {
         setSettingsBundle(bundle);
         setLanguage(bundle.applicationPreferences.language);
         setAppearanceMode(bundle.applicationPreferences.appearanceMode);
+        if (bundle.privacyPreferences?.analyticsOptIn) {
+          PlatformService.trackEvent({
+            user,
+            eventName: "trip_saved",
+            analyticsOptIn: true,
+            config: pubCfg,
+            metadata: { surface: "app_shell", tripCount: list?.length ?? 0 },
+          }).catch(() => {});
+        }
       }
     });
     return () => {
@@ -788,11 +806,37 @@ export default function MainAppShell({
     }
   };
 
+  const appVersion = Constants.expoConfig?.version || "1.0.0";
+  const configNotice = evaluateAppConfigNotice(publicConfig, appVersion);
+
   return (
     <SafeAreaView
       style={[styles.safeArea, { backgroundColor: colors.background }]}
       edges={["top"]}
     >
+      {(configNotice.isMaintenance || configNotice.belowMinSupported) && (
+        <View
+          style={{
+            backgroundColor: configNotice.isMaintenance ? "#FFF7ED" : "#EFF6FF",
+            borderBottomWidth: 1,
+            borderBottomColor: configNotice.isMaintenance ? "#FDBA74" : "#BFDBFE",
+            paddingHorizontal: 14,
+            paddingVertical: 8,
+          }}
+        >
+          <Text
+            style={{
+              fontSize: 12,
+              fontWeight: "600",
+              color: configNotice.isMaintenance ? "#9A3412" : "#1E3A8A",
+            }}
+          >
+            {configNotice.isMaintenance
+              ? configNotice.maintenanceMessage
+              : "A newer version of RoamAI is available. Downloaded offline trips stay available."}
+          </Text>
+        </View>
+      )}
       <View
         style={[
           styles.screenContainer,

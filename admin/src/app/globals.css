@@ -1,0 +1,27 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --ocean-primary: #0F3D56;
+  --ocean-secondary: #0D9488;
+  --ocean-accent: #F4A261;
+  --ocean-bg: #F5F8FA;
+  --ocean-surface: #FFFFFF;
+  --ocean-text: #17212A;
+  --ocean-ai: #7C3AED;
+}
+
+body {
+  background-color: #F5F8FA;
+  color: #17212A;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.card-surface {
+  background-color: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-radius: 0.75rem;
+  box-shadow: 0 1px 2px 0 rgba(15, 61, 86, 0.04);
+}

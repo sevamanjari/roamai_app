@@ -4,6 +4,18 @@ export interface AuthTokenPayload {
   sub: string;
   isGuest: boolean;
   jti?: string;
+  aud?: string;
+  iat: number;
+  exp: number;
+}
+
+export interface AdminTokenPayload {
+  sub: string;
+  jti: string;
+  aud: "roamai-admin";
+  typ: "admin_access" | "admin_mfa_pending";
+  roleSlug: string;
+  mfaVerified: boolean;
   iat: number;
   exp: number;
 }
@@ -64,7 +76,70 @@ export function verifyAuthToken(
   try {
     const parsed = JSON.parse(base64UrlDecode(payloadPart)) as AuthTokenPayload;
     const nowSec = Math.floor(Date.now() / 1000);
-    if (!parsed.sub || typeof parsed.exp !== "number" || parsed.exp < nowSec) {
+    if (
+      !parsed.sub ||
+      parsed.aud === "roamai-admin" ||
+      typeof parsed.exp !== "number" ||
+      parsed.exp < nowSec
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function signAdminToken(
+  payload: Omit<AdminTokenPayload, "iat" | "exp" | "aud">,
+  secret: string,
+  ttlSeconds = 60 * 60 * 8
+): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const fullPayload: AdminTokenPayload = {
+    ...payload,
+    aud: "roamai-admin",
+    iat: nowSec,
+    exp: nowSec + ttlSeconds,
+  };
+  const headerPart = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const payloadPart = base64UrlEncode(JSON.stringify(fullPayload));
+  const data = `${headerPart}.${payloadPart}`;
+  const sig = base64UrlEncode(
+    crypto.createHmac("sha256", secret).update(data).digest()
+  );
+  return `${data}.${sig}`;
+}
+
+export function verifyAdminToken(
+  token: string,
+  secret: string
+): AdminTokenPayload | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [headerPart, payloadPart, sigPart] = parts;
+  const data = `${headerPart}.${payloadPart}`;
+  const expectedSig = base64UrlEncode(
+    crypto.createHmac("sha256", secret).update(data).digest()
+  );
+
+  const a = Buffer.from(sigPart);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(base64UrlDecode(payloadPart)) as AdminTokenPayload;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      !parsed.sub ||
+      !parsed.jti ||
+      parsed.aud !== "roamai-admin" ||
+      (parsed.typ !== "admin_access" && parsed.typ !== "admin_mfa_pending") ||
+      typeof parsed.exp !== "number" ||
+      parsed.exp < nowSec
+    ) {
       return null;
     }
     return parsed;

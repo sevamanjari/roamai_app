@@ -83,7 +83,7 @@ export function evaluateRouteFeasibility(params: {
   const recommendedOvernightStops: FeasibilityReport["recommendedOvernightStops"] = [];
 
   const parsedLimit = Number(
-    request.transport.vehicleDetails.maxDrivingHoursPerDay
+    request.transport?.vehicleDetails?.maxDrivingHoursPerDay
   );
   const maxDrivingHours =
     Number.isFinite(parsedLimit) && parsedLimit > 0

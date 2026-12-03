@@ -4,6 +4,7 @@ import { z } from "zod";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import { createUserRateLimiter } from "../middleware/rateLimiter.js";
+import type { AdminRepository } from "../repositories/adminRepository.js";
 import {
   createDefaultUserState,
   type PlannerRepository,
@@ -82,6 +83,7 @@ function toJobDTO(job: StoredJobRecord) {
 
 export function createItineraryRouter(deps: {
   repository: PlannerRepository;
+  adminRepository?: AdminRepository;
   maxTripDays: number;
   dailyLimit: number;
   maxJobAttempts: number;
@@ -157,7 +159,10 @@ export function createItineraryRouter(deps: {
           return;
         }
 
-        await assertWithinDailyLimit(deps.repository, userId, deps.dailyLimit);
+        await assertWithinDailyLimit(deps.repository, userId, deps.dailyLimit, {
+          adminRepository: deps.adminRepository,
+          feature: "generate",
+        });
 
         const jobId = `job-${crypto.randomUUID().slice(0, 12)}`;
         const created = await deps.repository.createJob({
@@ -248,7 +253,10 @@ export function createItineraryRouter(deps: {
           );
         }
 
-        await assertWithinDailyLimit(deps.repository, userId, deps.dailyLimit);
+        await assertWithinDailyLimit(deps.repository, userId, deps.dailyLimit, {
+          adminRepository: deps.adminRepository,
+          feature: "generate",
+        });
 
         const requeued = await deps.repository.requeueFailedJob(job.jobId);
         if (!requeued) {

@@ -171,13 +171,16 @@ export function useTripPlanner({
     };
   }, [accountId, initialParamsKey, user]);
 
+  const activeJobId = activeJob?.jobId ?? null;
+  const activeJobStatus = activeJob?.status ?? null;
+  const activeJobItineraryId = activeJob?.itineraryId ?? null;
+
   // Controlled polling with backoff while a generation job is active
   useEffect(() => {
     if (
-      !activeJob ||
-      activeJob.status === "completed" ||
-      activeJob.status === "failed" ||
-      activeJob.status === "cancelled"
+      !activeJobId ||
+      activeJobStatus === "failed" ||
+      activeJobStatus === "cancelled"
     ) {
       return;
     }
@@ -185,6 +188,38 @@ export function useTripPlanner({
     let cancelled = false;
     let pollAttempt = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const finalizeCompletedJob = async (itineraryId: string) => {
+      const stored = await AIGenerationService.getItineraryById(
+        itineraryId,
+        user
+      );
+      if (cancelled) return;
+      await TripDraftService.clearDraft(user, draftIdRef.current);
+      if (cancelled) return;
+      await AIGenerationService.clearPendingJob(user);
+      if (cancelled) return;
+      isDirtyRef.current = false;
+      setHasSavedDraft(false);
+      onDraftUpdatedRef.current?.(null);
+      setCompletedItinerary(stored);
+      setActiveJob(null);
+    };
+
+    if (activeJobStatus === "completed" && activeJobItineraryId) {
+      finalizeCompletedJob(activeJobItineraryId).catch((err) => {
+        if (!cancelled) {
+          setPollingError(
+            err instanceof Error
+              ? err.message
+              : "Temporary error loading your completed itinerary."
+          );
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
 
     const scheduleNext = () => {
       const delay =
@@ -196,28 +231,19 @@ export function useTripPlanner({
     const runPoll = async () => {
       try {
         const updatedJob = await AIGenerationService.getJobStatus(
-          activeJob.jobId,
+          activeJobId,
           user
         );
         if (cancelled) return;
         setPollingError(null);
-        setActiveJob(updatedJob);
 
         if (updatedJob.status === "completed" && updatedJob.itineraryId) {
-          const stored = await AIGenerationService.getItineraryById(
-            updatedJob.itineraryId,
-            user
-          );
-          if (cancelled) return;
-          await TripDraftService.clearDraft(user, draftIdRef.current);
-          isDirtyRef.current = false;
-          setHasSavedDraft(false);
-          onDraftUpdatedRef.current?.(null);
-          setCompletedItinerary(stored);
-          setActiveJob(null);
+          // Fetch full itinerary before mutating activeJob state so cleanup cannot abort completion
+          await finalizeCompletedJob(updatedJob.itineraryId);
           return;
         }
 
+        setActiveJob(updatedJob);
         if (
           updatedJob.status !== "failed" &&
           updatedJob.status !== "cancelled"
@@ -240,7 +266,7 @@ export function useTripPlanner({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [activeJob, user]);
+  }, [activeJobId, activeJobStatus, activeJobItineraryId, user]);
 
   // Auto-save draft changes
   useEffect(() => {
@@ -502,6 +528,15 @@ export function useTripPlanner({
           user
         );
         setActiveJob(retried);
+      } else if (activeJob.status === "completed" && activeJob.itineraryId) {
+        const stored = await AIGenerationService.getItineraryById(
+          activeJob.itineraryId,
+          user
+        );
+        await TripDraftService.clearDraft(user, draftIdRef.current);
+        await AIGenerationService.clearPendingJob(user);
+        setCompletedItinerary(stored);
+        setActiveJob(null);
       } else {
         const refreshed = await AIGenerationService.getJobStatus(
           activeJob.jobId,

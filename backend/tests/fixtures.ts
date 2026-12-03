@@ -305,6 +305,14 @@ export async function invokeExpressApp<T = unknown>(
     if (err) {
       res.statusCode = 500;
       res.end(JSON.stringify({ success: false, error: { message: String(err) } }));
+    } else if (!res.writableEnded) {
+      res.statusCode = 404;
+      res.end(
+        JSON.stringify({
+          success: false,
+          error: { code: "NOT_FOUND", message: "Route not found." },
+        })
+      );
     }
   });
 

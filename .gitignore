@@ -35,6 +35,13 @@ yarn-error.*
 .env*.local
 backend/.env
 backend/.env*.local
+admin/.env
+admin/.env*.local
+
+# build artifacts
+admin/.next/
+admin/out/
+backend/dist/
 
 # typescript
 *.tsbuildinfo

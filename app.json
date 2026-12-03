@@ -3,6 +3,12 @@
     "name": "RoamAI",
     "slug": "RoamAI",
     "version": "1.0.0",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/b314fb96-2a67-4978-84fd-a577b9685e2e"
+    },
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",

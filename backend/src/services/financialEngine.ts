@@ -253,11 +253,10 @@ export function buildInitialTripBudget(params: {
       ? Math.round(routeRecord.totalDistanceMeters / 1000)
       : null;
 
-  const fuelType = tripRequest.transport.vehicleDetails.fuelType || "petrol";
+  const vehicleDetails = tripRequest.transport?.vehicleDetails ?? {};
+  const fuelType = vehicleDetails.fuelType || "petrol";
   const isElectric = fuelType === "electric";
-  const parsedMileage = Number(
-    tripRequest.transport.vehicleDetails.mileageKmPerUnit
-  );
+  const parsedMileage = Number(vehicleDetails.mileageKmPerUnit);
   const mileageKmPerUnit =
     Number.isFinite(parsedMileage) && parsedMileage > 0 ? parsedMileage : null;
 

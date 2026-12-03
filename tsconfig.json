@@ -4,5 +4,6 @@
     "strict": true,
     "allowJs": true
   },
-  "include": ["**/*.ts", "**/*.tsx", "App.js", "src/**/*.js"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "App.js", "src/**/*.js"],
+  "exclude": ["node_modules", "backend", "admin", "dist", ".expo"]
 }

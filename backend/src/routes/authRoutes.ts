@@ -5,6 +5,7 @@ import { envConfig } from "../config/env.js";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import { createUserRateLimiter } from "../middleware/rateLimiter.js";
+import type { AdminRepository } from "../repositories/adminRepository.js";
 import type { PlannerRepository } from "../repositories/plannerRepository.js";
 import { hashShareToken } from "../services/shareSnapshotService.js";
 import {
@@ -98,7 +99,11 @@ async function issueSignedSession(params: {
 
 export function createAuthRouter(
   repository?: PlannerRepository,
-  options?: { nodeEnv?: string; authTokenSecret?: string }
+  options?: {
+    nodeEnv?: string;
+    authTokenSecret?: string;
+    adminRepository?: AdminRepository;
+  }
 ) {
   const router = Router();
   const nodeEnv = options?.nodeEnv ?? envConfig.nodeEnv;
@@ -191,6 +196,17 @@ export function createAuthRouter(
           401,
           "INVALID_CREDENTIALS",
           "Invalid email or password."
+        );
+      }
+
+      if (
+        options?.adminRepository &&
+        (await options.adminRepository.isUserSuspended(account.userId))
+      ) {
+        throw new HttpError(
+          403,
+          "ACCOUNT_SUSPENDED",
+          "This account has been suspended. Please contact support."
         );
       }
 

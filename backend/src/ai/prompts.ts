@@ -128,8 +128,8 @@ Structured Trip Requirements (sanitized, no PII):
 - Transport: ${request.transport.mode}, local transport=${
     request.transport.localTransport
   }, vehicle=${JSON.stringify(
-    request.transport.vehicleDetails
-  )}, transit=${JSON.stringify(request.transport.transitDetails)}
+    request.transport?.vehicleDetails ?? {}
+  )}, transit=${JSON.stringify(request.transport?.transitDetails ?? {})}
 - Backend Budget Context: Currency=${budget.currency}, RequestedGroupBudget=${
     budget.requestedGroupBudget
   }, AccommodationPreference=${

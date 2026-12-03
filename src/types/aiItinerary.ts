@@ -1467,6 +1467,14 @@ export type SupportTicketCategory =
   | "trip_issue"
   | "feedback";
 
+export interface SupportTicketReplyDTO {
+  replyId: string;
+  authorRole: "admin" | "user";
+  authorLabel: string;
+  body: string;
+  createdAt: string;
+}
+
 export interface SupportTicketDTO {
   ticketId: string;
   userId: string;
@@ -1477,9 +1485,74 @@ export interface SupportTicketDTO {
   attachmentMimeType: string | null;
   diagnosticsIncluded: boolean;
   diagnosticsSummary: Record<string, string> | null;
-  status: "submitted" | "in_review" | "resolved";
+  status:
+    | "submitted"
+    | "open"
+    | "in_review"
+    | "in_progress"
+    | "awaiting_user"
+    | "resolved"
+    | "closed";
+  priority?: "low" | "medium" | "high" | "urgent";
+  replies?: SupportTicketReplyDTO[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PublicAppConfigDTO {
+  configVersion: number;
+  maintenanceMode: boolean;
+  maintenanceMessage: string;
+  minSupportedAppVersion: string;
+  recommendedAppVersion: string;
+  maxTripDays: number;
+  defaultCurrency: "INR" | "USD" | "EUR" | "GBP" | "AED";
+  defaultLanguage: "en" | "hi";
+  featureFlags: {
+    aiGenerationEnabled: boolean;
+    aiAssistantEnabled: boolean;
+    aiDiscoveryEnabled: boolean;
+    exploreRemoteCatalogueEnabled: boolean;
+    weatherMonitoringEnabled: boolean;
+    tripSharingEnabled: boolean;
+    offlineSyncEnabled: boolean;
+    analyticsCollectionEnabled: boolean;
+  };
+}
+
+export interface RemoteDestinationItemDTO {
+  id: string;
+  name: string;
+  cities: string[];
+  stateOrRegion: string;
+  region: string;
+  country: string;
+  coverImage: string;
+  imageAttribution?: string | null;
+  shortDescription: string;
+  categories: string[];
+  recommendedMonths: string[];
+  recommendedDuration: {
+    minDays: number;
+    maxDays: number;
+    label: string;
+  };
+  estimatedDailyExpenses?: {
+    currency: "INR";
+    minPerPersonPerDay: number;
+    maxPerPersonPerDay: number;
+    tier: "budget" | "moderate" | "luxury";
+    note: string;
+  };
+  coordinates: {
+    latitude: number;
+    longitude: number;
+  };
+  majorAttractions: string[];
+  travelTips?: string[];
+  status: "draft" | "published" | "archived";
+  isFeatured: boolean;
+  displayPriority: number;
 }
 
 export interface DataExportRequestDTO {

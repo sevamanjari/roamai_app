@@ -11,6 +11,10 @@ export interface EnvConfig {
   corsOrigin: string;
   mongoUri: string;
   authTokenSecret: string;
+  adminTokenSecret: string;
+  adminSessionTtlSeconds: number;
+  adminCorsOrigin: string;
+  adminMfaIssuer: string;
   geminiApiKey: string;
   geminiModel: string;
   aiMaxOutputTokens: number;
@@ -95,15 +99,30 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
     throw new Error("AUTH_TOKEN_SECRET must be set in production.");
   }
 
+  const adminSecret =
+    env.ADMIN_TOKEN_SECRET?.trim() ||
+    (nodeEnv === "production"
+      ? `${authSecret}::admin-isolated`
+      : "roamai-dev-only-admin-secret-change-in-prod");
+
   return {
     port: parsePositiveInt(env.PORT, 4000, "PORT"),
     nodeEnv,
     corsOrigin: env.CORS_ORIGIN?.trim() || "*",
     mongoUri: env.MONGODB_URI?.trim() || "mongodb://127.0.0.1:27017/roamai",
     authTokenSecret: authSecret,
+    adminTokenSecret: adminSecret,
+    adminSessionTtlSeconds: parsePositiveInt(
+      env.ADMIN_SESSION_TTL_SECONDS,
+      28800,
+      "ADMIN_SESSION_TTL_SECONDS"
+    ),
+    adminCorsOrigin:
+      env.ADMIN_CORS_ORIGIN?.trim() || "http://localhost:3000",
+    adminMfaIssuer: env.ADMIN_MFA_ISSUER?.trim() || "RoamAI Admin",
     geminiApiKey: env.GEMINI_API_KEY?.trim() || "",
     geminiModel: validateFlashModel(
-      env.GEMINI_MODEL?.trim() || "gemini-2.5-flash"
+      env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite"
     ),
     aiMaxOutputTokens: parsePositiveInt(
       env.AI_MAX_OUTPUT_TOKENS,

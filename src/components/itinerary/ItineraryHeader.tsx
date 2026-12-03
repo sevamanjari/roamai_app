@@ -185,17 +185,29 @@ export function ItineraryHeroAndSummary({ record }: ItineraryHeroSummaryProps) {
   const progress = computeTripProgress(itinerary, userState);
 
   const budget = itinerary.budgetBreakdown;
+  const knownSubtotal = budget.items.reduce(
+    (sum, item) =>
+      sum +
+      (item.includedInBudget && typeof item.groupAmount === "number"
+        ? item.groupAmount
+        : 0),
+    0
+  );
   const budgetText =
     budget.estimatedTotalGroupCost !== null
       ? formatCurrencyAmount(budget.estimatedTotalGroupCost, budget.currency)
-      : "Unavailable";
+      : knownSubtotal > 0
+        ? `${formatCurrencyAmount(knownSubtotal, budget.currency)}+`
+        : "Unavailable";
 
   const budgetSublabel =
-    budget.estimatedTotalGroupCost === null
-      ? "No confirmed prices"
-      : budget.hasUnknownCosts
+    budget.estimatedTotalGroupCost !== null
+      ? budget.hasUnknownCosts
         ? "Partial AI est."
-        : "AI estimate";
+        : "AI estimate"
+      : knownSubtotal > 0
+        ? "Partial est."
+        : "No confirmed prices";
 
   return (
     <View style={{ gap: spacing.sm }}>

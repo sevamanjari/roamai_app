@@ -310,7 +310,7 @@ export function validateAndBuildItinerary(
 
   // Driving-hour limit check when route duration data exists
   const maxDriveHrs = Number(
-    request.transport.vehicleDetails.maxDrivingHoursPerDay
+    request.transport?.vehicleDetails?.maxDrivingHoursPerDay
   );
   if (
     Number.isFinite(maxDriveHrs) &&

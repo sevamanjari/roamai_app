@@ -483,6 +483,38 @@ export default function HelpSupportScreen({
                     {tk.ticketId} · {tk.category.replace("_", " ")} ·{" "}
                     {tk.createdAt.slice(0, 10)}
                   </Text>
+                  {Array.isArray(tk.replies) && tk.replies.length > 0 && (
+                    <View
+                      style={{
+                        marginTop: 6,
+                        paddingTop: 6,
+                        borderTopWidth: 1,
+                        borderTopColor: colors.divider,
+                        gap: 4,
+                      }}
+                    >
+                      {tk.replies.map((rep) => (
+                        <View key={rep.replyId} style={{ gap: 2 }}>
+                          <Text
+                            style={[
+                              typography.caption,
+                              { color: colors.primary, fontWeight: "700" },
+                            ]}
+                          >
+                            {rep.authorLabel} · {rep.createdAt.slice(0, 10)}
+                          </Text>
+                          <Text
+                            style={[
+                              typography.bodySm,
+                              { color: colors.textSecondary },
+                            ]}
+                          >
+                            {rep.body}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
                 </View>
               ))
             )}

@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type, type Schema } from "@google/genai";
 import { envConfig } from "../config/env.js";
+import { logger } from "../utils/logger.js";
 import type {
   AIProvider,
   GenerateStructuredParams,
@@ -266,6 +267,7 @@ export class GeminiAIProvider implements AIProvider {
       params.maxOutputTokens ?? this.defaultMaxOutputTokens;
 
     let lastErr: unknown = null;
+    let activeModel = this.modelName;
 
     for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
       const controller = new AbortController();
@@ -274,7 +276,7 @@ export class GeminiAIProvider implements AIProvider {
 
       try {
         const response = await client.models.generateContent({
-          model: this.modelName,
+          model: activeModel,
           contents: params.prompt,
           config: {
             systemInstruction: params.systemInstruction,
@@ -296,19 +298,25 @@ export class GeminiAIProvider implements AIProvider {
           );
         }
 
-        const parsed = JSON.parse(response.text) as T;
+        const parsed = JSON.parse(stripMarkdownJsonFences(response.text)) as T;
         return {
           data: parsed,
           usage: {
             inputTokens: response.usageMetadata?.promptTokenCount ?? 0,
             outputTokens: response.usageMetadata?.candidatesTokenCount ?? 0,
             latencyMs,
-            model: this.modelName,
+            model: activeModel,
           },
         };
       } catch (err) {
         clearTimeout(timeoutHandle);
         lastErr = err;
+        const rawErrMsg = err instanceof Error ? err.message : String(err);
+        logger.warn("Gemini structured generation attempt failed", {
+          model: activeModel,
+          attempt,
+          errorMessage: rawErrMsg,
+        });
 
         const isAbort =
           err instanceof Error &&
@@ -332,6 +340,22 @@ export class GeminiAIProvider implements AIProvider {
           break;
         }
 
+        // Fail over to secondary fast Flash-Lite model if primary is overloaded or unavailable
+        const lowerMsg = rawErrMsg.toLowerCase();
+        if (
+          lowerMsg.includes("503") ||
+          lowerMsg.includes("unavailable") ||
+          lowerMsg.includes("high demand") ||
+          lowerMsg.includes("429") ||
+          lowerMsg.includes("404") ||
+          lowerMsg.includes("not_found")
+        ) {
+          activeModel =
+            activeModel === "gemini-3.5-flash-lite"
+              ? "gemini-3.1-flash-lite"
+              : "gemini-3.5-flash-lite";
+        }
+
         const backoffMs = Math.min(1000 * Math.pow(2, attempt), 4000);
         await new Promise((resolve) => setTimeout(resolve, backoffMs));
       }
@@ -349,13 +373,26 @@ export class GeminiAIProvider implements AIProvider {
   }
 }
 
+function stripMarkdownJsonFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
 function isTransientError(err: unknown): boolean {
+  if (err instanceof SyntaxError) return true;
   if (!(err instanceof Error)) return false;
   const msg = err.message.toLowerCase();
   return (
     msg.includes("429") ||
+    msg.includes("502") ||
     msg.includes("503") ||
+    msg.includes("504") ||
     msg.includes("500") ||
+    msg.includes("unavailable") ||
+    msg.includes("high demand") ||
+    msg.includes("overloaded") ||
+    msg.includes("fetch failed") ||
     msg.includes("timeout") ||
     msg.includes("econnreset") ||
     msg.includes("etimedout")
