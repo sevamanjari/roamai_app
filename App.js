@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { Component, useEffect, useState } from "react";
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { useFonts } from "expo-font";
@@ -20,6 +21,64 @@ import { clearAuthTokenCache } from "./src/services/backendClient";
 import LoginScreen from "./src/screens/LoginScreen";
 import SignUpScreen from "./src/screens/SignUpScreen";
 import MainAppShell from "./src/navigation/MainAppShell";
+
+class RootErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <View style={errorStyles.container}>
+          <Text style={errorStyles.title}>Unable to load screen</Text>
+          <ScrollView style={errorStyles.scroll}>
+            <Text style={errorStyles.message}>
+              {this.state.error?.message || String(this.state.error)}
+            </Text>
+          </ScrollView>
+          <TouchableOpacity
+            style={errorStyles.button}
+            onPress={() => this.setState({ error: null })}
+          >
+            <Text style={errorStyles.buttonText}>Try Again</Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const errorStyles = StyleSheet.create({
+  container: {
+    flex: 1,
+    justifyContent: "center",
+    padding: 24,
+    backgroundColor: "#F6FAFB",
+  },
+  title: {
+    fontSize: 20,
+    fontWeight: "700",
+    color: "#0F172A",
+    marginBottom: 12,
+  },
+  scroll: { maxHeight: 220, marginBottom: 16 },
+  message: { fontSize: 14, color: "#B91C1C" },
+  button: {
+    backgroundColor: "#0D7C86",
+    paddingVertical: 12,
+    paddingHorizontal: 20,
+    borderRadius: 10,
+    alignSelf: "flex-start",
+  },
+  buttonText: { color: "#FFFFFF", fontWeight: "600", fontSize: 15 },
+});
 
 function AppContent() {
   const { isDark } = useTheme();
@@ -89,12 +148,14 @@ export default function App() {
   });
 
   return (
-    <SafeAreaProvider>
-      <ThemeProvider initialMode="light" fontsLoaded={fontsLoaded}>
-        <I18nProvider initialLanguage="en">
-          <AppContent />
-        </I18nProvider>
-      </ThemeProvider>
-    </SafeAreaProvider>
+    <RootErrorBoundary>
+      <SafeAreaProvider>
+        <ThemeProvider initialMode="light" fontsLoaded={fontsLoaded}>
+          <I18nProvider initialLanguage="en">
+            <AppContent />
+          </I18nProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>
+    </RootErrorBoundary>
   );
 }
