@@ -1,0 +1,23 @@
+[Unit]
+Description=RoamAI Next.js Admin Panel
+After=network.target roamai-backend.service
+
+[Service]
+Type=simple
+User=roamai
+Group=roamai
+WorkingDirectory=/opt/roamai/admin
+Environment=NODE_ENV=production
+Environment=PORT=3000
+EnvironmentFile=-/opt/roamai/admin/.env
+ExecStart=/usr/bin/node /opt/roamai/admin/node_modules/next/dist/bin/next start -p 3000 -H 127.0.0.1
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=roamai-admin
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

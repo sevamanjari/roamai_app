@@ -5,7 +5,6 @@ import { loadEnvConfig } from "../src/config/env.js";
 import { InMemoryAdminRepository } from "../src/repositories/adminRepository.js";
 import { InMemoryPlannerRepository } from "../src/repositories/plannerRepository.js";
 import { hashPassword } from "../src/utils/crypto.js";
-import { generateTotpCode } from "../src/utils/totp.js";
 import { invokeExpressApp, makeSampleRequest } from "./fixtures.js";
 
 async function setupAdminHarness() {
@@ -42,6 +41,7 @@ async function setupAdminHarness() {
   });
 
   let pushSendCalls = 0;
+  const lastEmailOtpByRecipient = new Map<string, string>();
   const { app } = createApp({
     repository,
     adminRepository,
@@ -50,6 +50,9 @@ async function setupAdminHarness() {
     pushSender: async (msgs) => {
       pushSendCalls += msgs.length;
       return { invalidTokens: [] };
+    },
+    emailSender: async (payload) => {
+      lastEmailOtpByRecipient.set(payload.toEmail.toLowerCase(), payload.code);
     },
   });
 
@@ -60,17 +63,26 @@ async function setupAdminHarness() {
     superAdminPass,
     analystPass,
     getPushSendCalls: () => pushSendCalls,
+    getLastEmailOtp: (email: string) =>
+      lastEmailOtpByRecipient.get(email.toLowerCase()) || "",
   };
 }
 
 async function loginAdminWithMfa(
   app: ReturnType<typeof createApp>["app"],
   email: string,
-  password: string
-): Promise<{ token: string; sessionId: string; mfaSecret: string }> {
+  password: string,
+  getLastEmailOtp: (email: string) => string
+): Promise<{ token: string; sessionId: string }> {
   const loginRes = await invokeExpressApp<{
     success: boolean;
-    data: { mfaRequired: boolean; mfaConfigured: boolean; token: string; sessionId: string };
+    data: {
+      mfaRequired: boolean;
+      mfaMethod: string;
+      maskedEmail: string;
+      token: string;
+      sessionId: string;
+    };
   }>(app, {
     method: "POST",
     path: "/api/admin/auth/login",
@@ -78,17 +90,11 @@ async function loginAdminWithMfa(
   });
   assert.equal(loginRes.status, 200);
   assert.equal(loginRes.json.data.mfaRequired, true);
+  assert.equal(loginRes.json.data.mfaMethod, "email");
+  assert.ok(loginRes.json.data.maskedEmail.includes("@"));
 
-  const setupRes = await invokeExpressApp<{
-    success: boolean;
-    data: { secret: string; otpAuthUri: string };
-  }>(app, {
-    method: "POST",
-    path: "/api/admin/auth/mfa/setup",
-    headers: { Authorization: `Bearer ${loginRes.json.data.token}` },
-  });
-  assert.equal(setupRes.status, 200);
-  assert.ok(setupRes.json.data.secret);
+  const firstCode = getLastEmailOtp(email);
+  assert.match(firstCode, /^\d{6}$/);
 
   // MFA-pending token must not grant full admin access yet
   const unverifiedAccess = await invokeExpressApp(app, {
@@ -98,7 +104,30 @@ async function loginAdminWithMfa(
   });
   assert.equal(unverifiedAccess.status, 403);
 
-  const code = generateTotpCode(setupRes.json.data.secret);
+  // Wrong code is rejected
+  const badVerify = await invokeExpressApp(app, {
+    method: "POST",
+    path: "/api/admin/auth/mfa/verify",
+    headers: { Authorization: `Bearer ${loginRes.json.data.token}` },
+    body: { code: firstCode === "000000" ? "111111" : "000000" },
+  });
+  assert.equal(badVerify.status, 401);
+
+  // Resend issues a fresh OTP email
+  const resendRes = await invokeExpressApp<{
+    success: boolean;
+    data: { sent: boolean; maskedEmail: string };
+  }>(app, {
+    method: "POST",
+    path: "/api/admin/auth/mfa/resend",
+    headers: { Authorization: `Bearer ${loginRes.json.data.token}` },
+  });
+  assert.equal(resendRes.status, 200);
+  assert.equal(resendRes.json.data.sent, true);
+
+  const freshCode = getLastEmailOtp(email);
+  assert.match(freshCode, /^\d{6}$/);
+
   const verifyRes = await invokeExpressApp<{
     success: boolean;
     data: { token: string; sessionId: string };
@@ -106,19 +135,18 @@ async function loginAdminWithMfa(
     method: "POST",
     path: "/api/admin/auth/mfa/verify",
     headers: { Authorization: `Bearer ${loginRes.json.data.token}` },
-    body: { code },
+    body: { code: freshCode },
   });
   assert.equal(verifyRes.status, 200);
 
   return {
     token: verifyRes.json.data.token,
     sessionId: verifyRes.json.data.sessionId,
-    mfaSecret: setupRes.json.data.secret,
   };
 }
 
 test("Component 14: Admin Auth, MFA, Mobile Token Isolation, RBAC, Privilege Escalation & Last Super Admin Guard", async () => {
-  const { app } = await setupAdminHarness();
+  const { app, getLastEmailOtp } = await setupAdminHarness();
 
   // 1. Public admin signup does not exist
   const signupRes = await invokeExpressApp(app, {
@@ -150,11 +178,12 @@ test("Component 14: Admin Auth, MFA, Mobile Token Isolation, RBAC, Privilege Esc
   });
   assert.equal(mobileOnAdmin.status, 401);
 
-  // 3. Super Admin MFA setup + verify
+  // 3. Super Admin Email 2FA verify
   const superAuth = await loginAdminWithMfa(
     app,
     "super@roamai-ops.test",
-    "SuperAdmin#Test123!"
+    "SuperAdmin#Test123!",
+    getLastEmailOtp
   );
 
   // 4. Last active Super Admin cannot be demoted or deactivated
@@ -178,7 +207,8 @@ test("Component 14: Admin Auth, MFA, Mobile Token Isolation, RBAC, Privilege Esc
   const analystAuth = await loginAdminWithMfa(
     app,
     "analyst@roamai-ops.test",
-    "Analyst#Test123!"
+    "Analyst#Test123!",
+    getLastEmailOtp
   );
   const analystDash = await invokeExpressApp(app, {
     method: "GET",
@@ -215,7 +245,8 @@ test("Component 14: Admin Auth, MFA, Mobile Token Isolation, RBAC, Privilege Esc
   const subAuth = await loginAdminWithMfa(
     app,
     "submanager@roamai-ops.test",
-    "SubManager#123!"
+    "SubManager#123!",
+    getLastEmailOtp
   );
   const escalateAttempt = await invokeExpressApp<{ error: { code: string } }>(
     app,
@@ -234,11 +265,12 @@ test("Component 14: Admin Auth, MFA, Mobile Token Isolation, RBAC, Privilege Esc
 });
 
 test("Component 14: User Suspension, Usage Limit Overrides, Job Retry & Support Note Isolation", async () => {
-  const { app, repository } = await setupAdminHarness();
+  const { app, repository, getLastEmailOtp } = await setupAdminHarness();
   const superAuth = await loginAdminWithMfa(
     app,
     "super@roamai-ops.test",
-    "SuperAdmin#Test123!"
+    "SuperAdmin#Test123!",
+    getLastEmailOtp
   );
 
   // Register mobile user & submit support ticket
@@ -392,11 +424,13 @@ test("Component 14: User Suspension, Usage Limit Overrides, Job Retry & Support 
 });
 
 test("Component 14: Destination CMS, Prompt Versioning/Rollback, Cost Controls, Config Rollback, Analytics & Notifications", async () => {
-  const { app, adminRepository, getPushSendCalls } = await setupAdminHarness();
+  const { app, adminRepository, getPushSendCalls, getLastEmailOtp } =
+    await setupAdminHarness();
   const superAuth = await loginAdminWithMfa(
     app,
     "super@roamai-ops.test",
-    "SuperAdmin#Test123!"
+    "SuperAdmin#Test123!",
+    getLastEmailOtp
   );
 
   // 1. Destination CMS draft -> publish -> public Explore endpoint
@@ -709,4 +743,191 @@ test("Component 14: Destination CMS, Prompt Versioning/Rollback, Cost Controls, 
   });
   assert.equal(auditRes.status, 200);
   assert.ok(auditRes.json.data.total >= 5);
+});
+
+test("Component 14: Email 2FA enforces attempt lockout, resend recovery, and SMTP configuration checks", async () => {
+  const { app, adminRepository, getLastEmailOtp } = await setupAdminHarness();
+
+  const loginRes = await invokeExpressApp<{
+    data: { token: string };
+  }>(app, {
+    method: "POST",
+    path: "/api/admin/auth/login",
+    body: {
+      email: "super@roamai-ops.test",
+      password: "SuperAdmin#Test123!",
+    },
+  });
+  assert.equal(loginRes.status, 200);
+  const firstOtp = getLastEmailOtp("super@roamai-ops.test");
+  const wrongOtp = firstOtp === "999999" ? "888888" : "999999";
+
+  for (let i = 0; i < 4; i += 1) {
+    const failRes = await invokeExpressApp<{ error: { code: string } }>(app, {
+      method: "POST",
+      path: "/api/admin/auth/mfa/verify",
+      headers: { Authorization: `Bearer ${loginRes.json.data.token}` },
+      body: { code: wrongOtp },
+    });
+    assert.equal(failRes.status, 401);
+    assert.equal(failRes.json.error.code, "INVALID_MFA_CODE");
+  }
+
+  const fifthFail = await invokeExpressApp<{ error: { code: string } }>(app, {
+    method: "POST",
+    path: "/api/admin/auth/mfa/verify",
+    headers: { Authorization: `Bearer ${loginRes.json.data.token}` },
+    body: { code: wrongOtp },
+  });
+  assert.equal(fifthFail.status, 429);
+  assert.equal(fifthFail.json.error.code, "MFA_CODE_LOCKED");
+
+  // Resending resets attempts and delivers a new OTP
+  const resendRes = await invokeExpressApp(app, {
+    method: "POST",
+    path: "/api/admin/auth/mfa/resend",
+    headers: { Authorization: `Bearer ${loginRes.json.data.token}` },
+  });
+  assert.equal(resendRes.status, 200);
+  const freshOtp = getLastEmailOtp("super@roamai-ops.test");
+
+  const okVerify = await invokeExpressApp<{ data: { token: string } }>(app, {
+    method: "POST",
+    path: "/api/admin/auth/mfa/verify",
+    headers: { Authorization: `Bearer ${loginRes.json.data.token}` },
+    body: { code: freshOtp },
+  });
+  assert.equal(okVerify.status, 200);
+
+  // Missing SMTP credentials fail clearly without leaving active pending sessions
+  const unconfiguredRepo = new InMemoryAdminRepository();
+  await unconfiguredRepo.ensureDefaultSeedData();
+  await unconfiguredRepo.createAdminAccount({
+    adminId: "admin-smtp-1",
+    email: "ops@roamai-ops.test",
+    name: "Ops",
+    passwordHash: await hashPassword("OpsPass!12345"),
+    roleSlug: "super_admin",
+    extraPermissions: [],
+  });
+  const { app: unconfiguredApp } = createApp({
+    repository: new InMemoryPlannerRepository(),
+    adminRepository: unconfiguredRepo,
+    env: loadEnvConfig({
+      NODE_ENV: "test",
+      AUTH_TOKEN_SECRET: "mobile-test-secret",
+      ADMIN_TOKEN_SECRET: "admin-test-secret-0123456789abcdef",
+      SMTP_HOST: "smtpout.secureserver.net",
+      SMTP_PORT: "465",
+      SMTP_USER: "info@sevamanjarilabs.in",
+      SMTP_PASS: "",
+    }),
+    autoProcessJobs: false,
+  });
+
+  const smtpErrLogin = await invokeExpressApp<{ error: { code: string } }>(
+    unconfiguredApp,
+    {
+      method: "POST",
+      path: "/api/admin/auth/login",
+      body: { email: "ops@roamai-ops.test", password: "OpsPass!12345" },
+    }
+  );
+  assert.equal(smtpErrLogin.status, 503);
+  assert.equal(smtpErrLogin.json.error.code, "SMTP_NOT_CONFIGURED");
+  assert.equal(
+    (await unconfiguredRepo.listAdminSessions("admin-smtp-1")).length,
+    0
+  );
+  void adminRepository;
+});
+
+test("Component 14: Admin /auth/me payload, cookie session auth, session listing & revocation", async () => {
+  const { app, getLastEmailOtp } = await setupAdminHarness();
+
+  const s1 = await loginAdminWithMfa(
+    app,
+    "super@roamai-ops.test",
+    "SuperAdmin#Test123!",
+    getLastEmailOtp
+  );
+  const s2 = await loginAdminWithMfa(
+    app,
+    "super@roamai-ops.test",
+    "SuperAdmin#Test123!",
+    getLastEmailOtp
+  );
+
+  // /auth/me returns { admin, sessionId } and accepts cookie fallback as well as Bearer
+  const meBearer = await invokeExpressApp<{
+    data: { admin: { email: string }; sessionId: string };
+  }>(app, {
+    method: "GET",
+    path: "/api/admin/auth/me",
+    headers: { Authorization: `Bearer ${s2.token}` },
+  });
+  assert.equal(meBearer.status, 200);
+  assert.equal(meBearer.json.data.admin.email, "super@roamai-ops.test");
+  assert.equal(meBearer.json.data.sessionId, s2.sessionId);
+
+  const meCookie = await invokeExpressApp<{
+    data: { admin: { email: string }; sessionId: string };
+  }>(app, {
+    method: "GET",
+    path: "/api/admin/auth/me",
+    headers: { Cookie: `roamai_admin_session=${encodeURIComponent(s1.token)}` },
+  });
+  assert.equal(meCookie.status, 200);
+  assert.equal(meCookie.json.data.sessionId, s1.sessionId);
+
+  // List sessions marks only caller's session as isCurrent
+  const sessionsRes = await invokeExpressApp<{
+    data: { sessionId: string; isCurrent: boolean }[];
+  }>(app, {
+    method: "GET",
+    path: "/api/admin/auth/sessions",
+    headers: { Authorization: `Bearer ${s2.token}` },
+  });
+  assert.equal(sessionsRes.status, 200);
+  assert.equal(sessionsRes.json.data.length, 2);
+  const currentRow = sessionsRes.json.data.find((s) => s.sessionId === s2.sessionId);
+  const otherRow = sessionsRes.json.data.find((s) => s.sessionId === s1.sessionId);
+  assert.equal(currentRow?.isCurrent, true);
+  assert.equal(otherRow?.isCurrent, false);
+
+  // Revoke s1 cleanly while keeping s2 active
+  const revokeRes = await invokeExpressApp<{ data: { revoked: boolean } }>(app, {
+    method: "DELETE",
+    path: `/api/admin/auth/sessions/${s1.sessionId}`,
+    headers: { Authorization: `Bearer ${s2.token}` },
+  });
+  assert.equal(revokeRes.status, 200);
+  assert.equal(revokeRes.json.data.revoked, true);
+
+  const revokedMe = await invokeExpressApp<{ error: { code: string } }>(app, {
+    method: "GET",
+    path: "/api/admin/auth/me",
+    headers: { Authorization: `Bearer ${s1.token}` },
+  });
+  assert.equal(revokedMe.status, 401);
+  assert.equal(revokedMe.json.error.code, "ADMIN_SESSION_REVOKED");
+
+  // logout-all revokes remaining sessions
+  const logoutAllRes = await invokeExpressApp<{ data: { revokedCount: number } }>(
+    app,
+    {
+      method: "POST",
+      path: "/api/admin/auth/logout-all",
+      headers: { Authorization: `Bearer ${s2.token}` },
+    }
+  );
+  assert.equal(logoutAllRes.status, 200);
+  assert.equal(logoutAllRes.json.data.revokedCount, 1);
+
+  const afterLogoutAll = await invokeExpressApp<{ error: { code: string } }>(app, {
+    method: "GET",
+    path: "/api/admin/auth/me",
+    headers: { Authorization: `Bearer ${s2.token}` },
+  });
+  assert.equal(afterLogoutAll.status, 401);
 });

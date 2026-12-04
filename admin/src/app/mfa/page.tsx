@@ -1,8 +1,10 @@
 "use client";
 
 import { Suspense, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { CheckCircle2, Copy, ShieldCheck } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { MailCheck, RefreshCw } from "lucide-react";
 import {
   AdminApi,
   AdminApiError,
@@ -13,54 +15,75 @@ import {
 
 function MfaContent() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const searchParams = useSearchParams();
-  const mfaConfigured = searchParams.get("configured") === "1";
+  const initialEmail = searchParams.get("email") || "";
 
   const [code, setCode] = useState("");
-  const [setupData, setSetupData] = useState<{
-    secret: string;
-    otpAuthUri: string;
-  } | null>(null);
+  const [maskedEmail, setMaskedEmail] = useState(initialEmail);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [cooldownSec, setCooldownSec] = useState(0);
 
   useEffect(() => {
     const token = getStoredMfaToken();
     if (!token) {
       router.replace("/login");
-      return;
     }
-    if (!mfaConfigured) {
-      AdminApi.setupMfa()
-        .then(setSetupData)
-        .catch((err) => {
-          setErrorMsg(
-            err instanceof AdminApiError
-              ? err.message
-              : "Failed to initialize MFA enrollment."
-          );
-        });
-    }
-  }, [mfaConfigured, router]);
+  }, [router]);
+
+  useEffect(() => {
+    if (cooldownSec <= 0) return;
+    const timer = setTimeout(() => setCooldownSec((prev) => prev - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldownSec]);
 
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setNoticeMsg(null);
     setSubmitting(true);
     try {
       const res = await AdminApi.verifyMfa(code.trim());
       setStoredMfaToken(null);
       setStoredAdminToken(res.token);
+      queryClient.setQueryData(["admin-me"], {
+        admin: res.admin,
+        sessionId: res.sessionId,
+      });
       router.replace("/");
     } catch (err) {
       setErrorMsg(
         err instanceof AdminApiError
           ? err.message
-          : "Invalid 6-digit verification code."
+          : "Invalid or expired 6-digit email verification code."
       );
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleResend = async () => {
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    setResending(true);
+    try {
+      const res = await AdminApi.resendMfaCode();
+      if (res.maskedEmail) setMaskedEmail(res.maskedEmail);
+      setCooldownSec(45);
+      setNoticeMsg(
+        `A fresh verification code has been sent to ${res.maskedEmail || "your email"}.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof AdminApiError
+          ? err.message
+          : "Unable to resend verification code right now."
+      );
+    } finally {
+      setResending(false);
     }
   };
 
@@ -69,53 +92,27 @@ function MfaContent() {
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-sm">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0D9488] text-white">
-            <ShieldCheck className="h-5 w-5" />
+            <MailCheck className="h-5 w-5" />
           </div>
           <div>
             <h1 className="text-lg font-bold text-[#17212A]">
-              Two-Factor Verification
+              Email Verification
             </h1>
             <p className="text-xs text-slate-500">
-              {mfaConfigured
-                ? "Enter the 6-digit TOTP code from your authenticator app."
-                : "Enroll your TOTP authenticator before accessing production routes."}
+              {maskedEmail
+                ? `Enter the 6-digit code sent to ${maskedEmail}.`
+                : "Enter the 6-digit verification code sent to your admin email."}
             </p>
           </div>
         </div>
 
-        {setupData && (
-          <div className="mt-5 space-y-3 rounded-xl border border-slate-200 bg-[#F5F8FA] p-4">
-            <p className="text-xs font-semibold text-[#0F3D56]">
-              1. Add this setup secret to Google Authenticator, 1Password, or Bitwarden:
-            </p>
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-[#17212A]">
-              <span className="truncate">{setupData.secret}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(setupData.secret);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1800);
-                }}
-                className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[#0D9488]"
-              >
-                {copied ? (
-                  <>
-                    <CheckCircle2 className="h-3.5 w-3.5" /> Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" /> Copy
-                  </>
-                )}
-              </button>
-            </div>
-            <details className="text-[11px] text-slate-500">
-              <summary className="cursor-pointer font-medium text-slate-700">
-                View otpauth:// provisioning URI
-              </summary>
-              <p className="mt-1 break-all font-mono">{setupData.otpAuthUri}</p>
-            </details>
+        <div className="mt-4 rounded-xl border border-slate-200 bg-[#F5F8FA] px-3.5 py-2.5 text-xs text-slate-600">
+          Check your inbox (and spam folder) for a message from RoamAI Admin. Codes expire after 10 minutes.
+        </div>
+
+        {noticeMsg && (
+          <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+            {noticeMsg}
           </div>
         )}
 
@@ -128,11 +125,12 @@ function MfaContent() {
         <form onSubmit={handleVerify} className="mt-5 space-y-4">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-700">
-              6-Digit Authenticator Code
+              6-Digit Email Code
             </label>
             <input
               type="text"
               inputMode="numeric"
+              autoComplete="one-time-code"
               maxLength={6}
               value={code}
               onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
@@ -146,9 +144,33 @@ function MfaContent() {
             disabled={submitting || code.length !== 6}
             className="w-full rounded-lg bg-[#0F3D56] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0A2B3D] disabled:opacity-50"
           >
-            {submitting ? "Verifying MFA..." : "Verify & Open Admin Console"}
+            {submitting ? "Verifying Code..." : "Verify & Open Admin Console"}
           </button>
         </form>
+
+        <div className="mt-4 flex items-center justify-between text-xs">
+          <button
+            type="button"
+            disabled={resending || cooldownSec > 0}
+            onClick={handleResend}
+            className="inline-flex items-center gap-1.5 font-medium text-[#0D9488] hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${resending ? "animate-spin" : ""}`} />
+            {cooldownSec > 0
+              ? `Resend code (${cooldownSec}s)`
+              : resending
+                ? "Sending..."
+                : "Resend code"}
+          </button>
+
+          <Link
+            href="/login"
+            onClick={() => setStoredMfaToken(null)}
+            className="text-slate-500 hover:text-slate-700 hover:underline"
+          >
+            Back to Sign In
+          </Link>
+        </div>
       </div>
     </div>
   );
@@ -156,7 +178,13 @@ function MfaContent() {
 
 export default function AdminMfaPage() {
   return (
-    <Suspense fallback={<div className="p-8 text-center text-sm text-slate-500">Loading MFA verification...</div>}>
+    <Suspense
+      fallback={
+        <div className="p-8 text-center text-sm text-slate-500">
+          Loading email verification...
+        </div>
+      }
+    >
       <MfaContent />
     </Suspense>
   );

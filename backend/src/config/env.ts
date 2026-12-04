@@ -15,6 +15,12 @@ export interface EnvConfig {
   adminSessionTtlSeconds: number;
   adminCorsOrigin: string;
   adminMfaIssuer: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUser: string;
+  smtpPass: string;
+  smtpFrom: string;
   geminiApiKey: string;
   geminiModel: string;
   aiMaxOutputTokens: number;
@@ -120,6 +126,19 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
     adminCorsOrigin:
       env.ADMIN_CORS_ORIGIN?.trim() || "http://localhost:3000",
     adminMfaIssuer: env.ADMIN_MFA_ISSUER?.trim() || "RoamAI Admin",
+    smtpHost: env.SMTP_HOST?.trim() || "",
+    smtpPort: parsePositiveInt(env.SMTP_PORT, 465, "SMTP_PORT"),
+    smtpSecure:
+      env.SMTP_SECURE?.trim().toLowerCase() === "true"
+        ? true
+        : env.SMTP_SECURE?.trim().toLowerCase() === "false"
+          ? false
+          : parsePositiveInt(env.SMTP_PORT, 465, "SMTP_PORT") === 465,
+    smtpUser: env.SMTP_USER?.trim() || "",
+    smtpPass: env.SMTP_PASS?.trim() || "",
+    smtpFrom:
+      env.SMTP_FROM?.trim() ||
+      (env.SMTP_USER?.trim() ? `RoamAI Admin <${env.SMTP_USER.trim()}>` : ""),
     geminiApiKey: env.GEMINI_API_KEY?.trim() || "",
     geminiModel: validateFlashModel(
       env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite"

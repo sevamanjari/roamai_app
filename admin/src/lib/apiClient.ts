@@ -117,18 +117,21 @@ export const AdminApi = {
   login(input: { email: string; password: string; deviceLabel?: string }) {
     return adminFetch<{
       mfaRequired: boolean;
-      mfaConfigured: boolean;
+      mfaMethod: "email";
+      maskedEmail: string;
+      expiresInSeconds: number;
       token: string;
       sessionId: string;
       admin: AdminAccountDTO;
     }>("/auth/login", { method: "POST", body: input });
   },
 
-  setupMfa() {
-    return adminFetch<{ secret: string; otpAuthUri: string }>(
-      "/auth/mfa/setup",
-      { method: "POST", useMfaToken: true }
-    );
+  resendMfaCode() {
+    return adminFetch<{
+      sent: boolean;
+      maskedEmail: string;
+      expiresInSeconds: number;
+    }>("/auth/mfa/resend", { method: "POST", useMfaToken: true });
   },
 
   verifyMfa(code: string) {
@@ -164,10 +167,14 @@ export const AdminApi = {
     );
   },
 
-  getMe() {
-    return adminFetch<{ admin: AdminAccountDTO; sessionId: string }>(
-      "/auth/me"
-    );
+  async getMe(): Promise<{ admin: AdminAccountDTO; sessionId: string }> {
+    const raw = await adminFetch<
+      { admin: AdminAccountDTO; sessionId: string } | AdminAccountDTO
+    >("/auth/me");
+    if (raw && "admin" in raw) {
+      return raw;
+    }
+    return { admin: raw, sessionId: "" };
   },
 
   logout() {

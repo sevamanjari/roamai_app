@@ -8,13 +8,14 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { ErrorState, LoadingState } from "@/components/PageStates";
 import { StatusBadge } from "@/components/StatusBadge";
-import { AdminApi, setStoredAdminToken } from "@/lib/apiClient";
+import { AdminApi, setStoredAdminToken, setStoredMfaToken } from "@/lib/apiClient";
 import type { AdminSessionDTO } from "@/lib/types";
 
 export default function AdminSessionsPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [confirmLogoutAll, setConfirmLogoutAll] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const sessionsQuery = useQuery({
     queryKey: ["admin-sessions"],
@@ -22,18 +23,41 @@ export default function AdminSessionsPage() {
   });
 
   const revokeMutation = useMutation({
-    mutationFn: (sessionId: string) => AdminApi.revokeSession(sessionId),
-    onSuccess: () => {
+    mutationFn: async (input: { sessionId: string; isCurrent: boolean }) => {
+      await AdminApi.revokeSession(input.sessionId);
+      return input;
+    },
+    onSuccess: ({ isCurrent }) => {
+      setActionError(null);
+      if (isCurrent) {
+        setStoredAdminToken(null);
+        setStoredMfaToken(null);
+        queryClient.clear();
+        router.replace("/login");
+        return;
+      }
       queryClient.invalidateQueries({ queryKey: ["admin-sessions"] });
+    },
+    onError: (err) => {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to revoke administrator session."
+      );
     },
   });
 
   const logoutAllMutation = useMutation({
     mutationFn: () => AdminApi.logoutAll(),
     onSuccess: () => {
+      setActionError(null);
       setStoredAdminToken(null);
+      setStoredMfaToken(null);
       queryClient.clear();
       router.replace("/login");
+    },
+    onError: (err) => {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to revoke all sessions."
+      );
     },
   });
 
@@ -98,10 +122,15 @@ export default function AdminSessionsPage() {
           <button
             type="button"
             disabled={revokeMutation.isPending}
-            onClick={() => revokeMutation.mutate(row.sessionId)}
+            onClick={() =>
+              revokeMutation.mutate({
+                sessionId: row.sessionId,
+                isCurrent: row.isCurrent,
+              })
+            }
             className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
           >
-            Revoke
+            {row.isCurrent ? "Revoke (Sign Out)" : "Revoke"}
           </button>
         ) : null,
     },
@@ -116,7 +145,7 @@ export default function AdminSessionsPage() {
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-slate-600">
-              Review active MFA-verified sessions and revoke compromised browsers immediately.
+              Review active administrator sessions and revoke compromised browsers immediately.
             </p>
             <button
               type="button"
@@ -126,6 +155,12 @@ export default function AdminSessionsPage() {
               Revoke All Sessions
             </button>
           </div>
+
+          {actionError && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700">
+              {actionError}
+            </div>
+          )}
 
           {sessionsQuery.isLoading ? (
             <LoadingState message="Loading active sessions..." />

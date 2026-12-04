@@ -44,6 +44,10 @@ import {
   createWeatherRouter,
 } from "./routes/weatherRoutes.js";
 import { AssistantContextService } from "./services/assistantContextService.js";
+import {
+  createSmtpVerificationEmailSender,
+  type AdminVerificationEmailSender,
+} from "./services/emailService.js";
 import { AssistantIntentService } from "./services/assistantIntentService.js";
 import { AssistantModificationService } from "./services/assistantModificationService.js";
 import { GeoVerificationService } from "./services/geoVerificationService.js";
@@ -64,6 +68,7 @@ export interface CreateAppOptions {
   geoProvider?: GeoProvider;
   weatherProvider?: WeatherProvider;
   pushSender?: ExpoPushSender;
+  emailSender?: AdminVerificationEmailSender;
   contextProviders?: TravelContextProviders;
   env?: EnvConfig;
   autoProcessJobs?: boolean;
@@ -79,6 +84,8 @@ export function createApp(options: CreateAppOptions) {
     options.weatherProvider ?? createWeatherProvider(env);
   const contextProviders =
     options.contextProviders ?? defaultTravelContextProviders;
+  const emailSender =
+    options.emailSender ?? createSmtpVerificationEmailSender(env);
 
   const geoVerificationService = new GeoVerificationService({
     provider: geoProvider,
@@ -240,6 +247,7 @@ export function createApp(options: CreateAppOptions) {
       weatherProviderName: weatherProvider.policy.providerName,
       aiProvider,
       pushSender: options.pushSender,
+      emailSender,
       onJobQueued: kickWorker,
     })
   );

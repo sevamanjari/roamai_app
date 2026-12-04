@@ -247,6 +247,9 @@ export interface AdminSessionDocument extends Document {
   sessionId: string;
   adminId: string;
   mfaVerified: boolean;
+  emailOtpHash: string | null;
+  emailOtpExpiresAt: Date | null;
+  emailOtpAttempts: number;
   deviceLabel: string;
   ipAddress: string | null;
   expiresAt: Date;
@@ -259,6 +262,9 @@ const AdminSessionSchema = new Schema<AdminSessionDocument>(
     sessionId: { type: String, required: true, unique: true, index: true },
     adminId: { type: String, required: true, index: true },
     mfaVerified: { type: Boolean, default: false },
+    emailOtpHash: { type: String, default: null },
+    emailOtpExpiresAt: { type: Date, default: null },
+    emailOtpAttempts: { type: Number, default: 0 },
     deviceLabel: { type: String, default: "Admin Console" },
     ipAddress: { type: String, default: null },
     expiresAt: { type: Date, required: true, index: { expires: 0 } },

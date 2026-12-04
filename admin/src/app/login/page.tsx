@@ -42,7 +42,10 @@ export default function AdminLoginPage() {
         deviceLabel: "RoamAI Admin Web",
       });
       setStoredMfaToken(res.token);
-      router.push(`/mfa?configured=${res.mfaConfigured ? "1" : "0"}`);
+      const emailParam = res.maskedEmail
+        ? `?email=${encodeURIComponent(res.maskedEmail)}`
+        : "";
+      router.push(`/mfa${emailParam}`);
     } catch (err) {
       setErrorMsg(
         err instanceof AdminApiError
@@ -95,7 +98,7 @@ export default function AdminLoginPage() {
               RoamAI Admin Console
             </h1>
             <p className="text-xs text-slate-500">
-              Restricted operational console · MFA enforced
+              Restricted operational console · Email verification enforced
             </p>
           </div>
         </div>
@@ -164,7 +167,7 @@ export default function AdminLoginPage() {
               disabled={isSubmitting}
               className="w-full rounded-lg bg-[#0F3D56] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0A2B3D] disabled:opacity-60"
             >
-              {isSubmitting ? "Verifying..." : "Continue to MFA Verification"}
+              {isSubmitting ? "Sending verification code..." : "Send Verification Code"}
             </button>
 
             <div className="text-right">

@@ -121,6 +121,13 @@ function makeDefaultUserState(): ItineraryUserState {
   };
 }
 
+export type EmailOtpVerifyResult =
+  | "verified"
+  | "not_found"
+  | "expired"
+  | "locked"
+  | "mismatch";
+
 export interface AdminAuthRecord {
   admin: AdminAccountDTO;
   passwordHash: string;
@@ -161,8 +168,12 @@ export interface AdminRepository {
   ): Promise<AdminAccountDTO | null>;
   updateAdminMfaSecret(
     adminId: string,
-    mfaSecretEncrypted: string,
+    mfaSecretEncrypted: string | null,
     mfaEnabled: boolean
+  ): Promise<AdminAccountDTO | null>;
+  updateAdminEmail(
+    currentEmail: string,
+    nextEmail: string
   ): Promise<AdminAccountDTO | null>;
   recordAdminLastLogin(adminId: string): Promise<void>;
   initiateAdminPasswordReset(
@@ -189,6 +200,18 @@ export interface AdminRepository {
     sessionId: string
   ): Promise<AdminSessionDTO | null>;
   verifyAdminSessionMfa(adminId: string, sessionId: string): Promise<boolean>;
+  setAdminSessionEmailOtp(
+    adminId: string,
+    sessionId: string,
+    otpHash: string,
+    expiresAt: Date
+  ): Promise<boolean>;
+  verifyAdminSessionEmailOtp(
+    adminId: string,
+    sessionId: string,
+    otpHash: string,
+    maxAttempts: number
+  ): Promise<EmailOtpVerifyResult>;
   revokeAdminSession(adminId: string, sessionId: string): Promise<boolean>;
   revokeAllAdminSessions(adminId: string): Promise<number>;
   listAdminSessions(
@@ -426,7 +449,12 @@ export class InMemoryAdminRepository implements AdminRepository {
   >();
   readonly adminSessions = new Map<
     string,
-    AdminSessionDTO & { revokedAt: Date | null }
+    AdminSessionDTO & {
+      revokedAt: Date | null;
+      emailOtpHash: string | null;
+      emailOtpExpiresAt: Date | null;
+      emailOtpAttempts: number;
+    }
   >();
   readonly auditLogs: AdminAuditLogDTO[] = [];
   appConfig: ApplicationConfigurationDTO =
@@ -636,7 +664,7 @@ export class InMemoryAdminRepository implements AdminRepository {
 
   async updateAdminMfaSecret(
     adminId: string,
-    mfaSecretEncrypted: string,
+    mfaSecretEncrypted: string | null,
     mfaEnabled: boolean
   ): Promise<AdminAccountDTO | null> {
     const entry = this.admins.get(adminId);
@@ -645,6 +673,28 @@ export class InMemoryAdminRepository implements AdminRepository {
     entry.admin.mfaEnabled = mfaEnabled;
     entry.admin.updatedAt = new Date().toISOString();
     return this.refreshAdminPermissions(entry);
+  }
+
+  async updateAdminEmail(
+    currentEmail: string,
+    nextEmail: string
+  ): Promise<AdminAccountDTO | null> {
+    const cur = currentEmail.trim().toLowerCase();
+    const next = nextEmail.trim().toLowerCase();
+    let targetId: string | null = null;
+    for (const [id, entry] of this.admins.entries()) {
+      const e = entry.admin.email.toLowerCase();
+      if (e === next && e !== cur) {
+        throw new Error(`Administrator email '${next}' is already in use.`);
+      }
+      if (e === cur) targetId = id;
+    }
+    if (!targetId) return null;
+    const target = this.admins.get(targetId)!;
+    target.admin.email = next;
+    target.admin.updatedAt = new Date().toISOString();
+    await this.revokeAllAdminSessions(target.admin.adminId);
+    return this.refreshAdminPermissions(target);
   }
 
   async recordAdminLastLogin(adminId: string): Promise<void> {
@@ -709,7 +759,7 @@ export class InMemoryAdminRepository implements AdminRepository {
     ipAddress: string | null;
     expiresAt: Date;
   }): Promise<AdminSessionDTO> {
-    const sess: AdminSessionDTO & { revokedAt: Date | null } = {
+    const sess = {
       sessionId: input.sessionId,
       adminId: input.adminId,
       mfaVerified: input.mfaVerified,
@@ -719,10 +769,19 @@ export class InMemoryAdminRepository implements AdminRepository {
       expiresAt: input.expiresAt.toISOString(),
       isCurrent: true,
       isRevoked: false,
-      revokedAt: null,
+      revokedAt: null as Date | null,
+      emailOtpHash: null as string | null,
+      emailOtpExpiresAt: null as Date | null,
+      emailOtpAttempts: 0,
     };
     this.adminSessions.set(input.sessionId, sess);
-    const { revokedAt: _r, ...dto } = sess;
+    const {
+      revokedAt: _r,
+      emailOtpHash: _h,
+      emailOtpExpiresAt: _e,
+      emailOtpAttempts: _a,
+      ...dto
+    } = sess;
     return structuredClone(dto);
   }
 
@@ -733,7 +792,13 @@ export class InMemoryAdminRepository implements AdminRepository {
     const s = this.adminSessions.get(sessionId);
     if (!s || s.adminId !== adminId || s.revokedAt) return null;
     if (Date.parse(s.expiresAt) <= Date.now()) return null;
-    const { revokedAt: _r, ...dto } = s;
+    const {
+      revokedAt: _r,
+      emailOtpHash: _h,
+      emailOtpExpiresAt: _e,
+      emailOtpAttempts: _a,
+      ...dto
+    } = s;
     return structuredClone(dto);
   }
 
@@ -745,6 +810,49 @@ export class InMemoryAdminRepository implements AdminRepository {
     if (!s || s.adminId !== adminId || s.revokedAt) return false;
     s.mfaVerified = true;
     return true;
+  }
+
+  async setAdminSessionEmailOtp(
+    adminId: string,
+    sessionId: string,
+    otpHash: string,
+    expiresAt: Date
+  ): Promise<boolean> {
+    const s = this.adminSessions.get(sessionId);
+    if (!s || s.adminId !== adminId || s.revokedAt) return false;
+    s.emailOtpHash = otpHash;
+    s.emailOtpExpiresAt = expiresAt;
+    s.emailOtpAttempts = 0;
+    return true;
+  }
+
+  async verifyAdminSessionEmailOtp(
+    adminId: string,
+    sessionId: string,
+    otpHash: string,
+    maxAttempts: number
+  ): Promise<EmailOtpVerifyResult> {
+    const s = this.adminSessions.get(sessionId);
+    if (!s || s.adminId !== adminId || s.revokedAt || Date.parse(s.expiresAt) <= Date.now()) {
+      return "not_found";
+    }
+    if (s.emailOtpAttempts >= maxAttempts) {
+      return "locked";
+    }
+    if (!s.emailOtpHash || !s.emailOtpExpiresAt || s.emailOtpExpiresAt.getTime() <= Date.now()) {
+      return "expired";
+    }
+    const a = Buffer.from(s.emailOtpHash);
+    const b = Buffer.from(otpHash);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      s.emailOtpAttempts += 1;
+      return s.emailOtpAttempts >= maxAttempts ? "locked" : "mismatch";
+    }
+    s.mfaVerified = true;
+    s.emailOtpHash = null;
+    s.emailOtpExpiresAt = null;
+    s.emailOtpAttempts = 0;
+    return "verified";
   }
 
   async revokeAdminSession(
@@ -781,7 +889,14 @@ export class InMemoryAdminRepository implements AdminRepository {
         (s) =>
           s.adminId === adminId && !s.revokedAt && Date.parse(s.expiresAt) > now
       )
-      .map(({ revokedAt: _r, ...dto }) => ({
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .map(({
+        revokedAt: _r,
+        emailOtpHash: _h,
+        emailOtpExpiresAt: _e,
+        emailOtpAttempts: _a,
+        ...dto
+      }) => ({
         ...structuredClone(dto),
         isCurrent: Boolean(currentSessionId && dto.sessionId === currentSessionId),
       }));
@@ -2292,7 +2407,7 @@ export class MongoAdminRepository implements AdminRepository {
 
   async updateAdminMfaSecret(
     adminId: string,
-    mfaSecretEncrypted: string,
+    mfaSecretEncrypted: string | null,
     mfaEnabled: boolean
   ): Promise<AdminAccountDTO | null> {
     const doc = await AdminAccountModel.findOneAndUpdate(
@@ -2301,6 +2416,27 @@ export class MongoAdminRepository implements AdminRepository {
       { new: true }
     );
     if (!doc) return null;
+    const roles = await this.listRoles();
+    return toAdminAccountDTO(doc, roles);
+  }
+
+  async updateAdminEmail(
+    currentEmail: string,
+    nextEmail: string
+  ): Promise<AdminAccountDTO | null> {
+    const cur = currentEmail.trim().toLowerCase();
+    const next = nextEmail.trim().toLowerCase();
+    const conflict = await AdminAccountModel.findOne({ email: next });
+    if (conflict && conflict.email !== cur) {
+      throw new Error(`Administrator email '${next}' is already in use.`);
+    }
+    const doc = await AdminAccountModel.findOneAndUpdate(
+      { email: cur },
+      { $set: { email: next } },
+      { new: true }
+    );
+    if (!doc) return null;
+    await this.revokeAllAdminSessions(doc.adminId);
     const roles = await this.listRoles();
     return toAdminAccountDTO(doc, roles);
   }
@@ -2395,6 +2531,66 @@ export class MongoAdminRepository implements AdminRepository {
       { $set: { mfaVerified: true } }
     );
     return res.modifiedCount > 0 || res.matchedCount > 0;
+  }
+
+  async setAdminSessionEmailOtp(
+    adminId: string,
+    sessionId: string,
+    otpHash: string,
+    expiresAt: Date
+  ): Promise<boolean> {
+    const res = await AdminSessionModel.updateOne(
+      { sessionId, adminId, revokedAt: null },
+      {
+        $set: {
+          emailOtpHash: otpHash,
+          emailOtpExpiresAt: expiresAt,
+          emailOtpAttempts: 0,
+        },
+      }
+    );
+    return res.modifiedCount > 0 || res.matchedCount > 0;
+  }
+
+  async verifyAdminSessionEmailOtp(
+    adminId: string,
+    sessionId: string,
+    otpHash: string,
+    maxAttempts: number
+  ): Promise<EmailOtpVerifyResult> {
+    const doc = await AdminSessionModel.findOne({
+      sessionId,
+      adminId,
+      revokedAt: null,
+      expiresAt: { $gt: new Date() },
+    });
+    if (!doc) return "not_found";
+    if ((doc.emailOtpAttempts ?? 0) >= maxAttempts) return "locked";
+    if (!doc.emailOtpHash || !doc.emailOtpExpiresAt || doc.emailOtpExpiresAt.getTime() <= Date.now()) {
+      return "expired";
+    }
+    const a = Buffer.from(doc.emailOtpHash);
+    const b = Buffer.from(otpHash);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      const nextAttempts = (doc.emailOtpAttempts ?? 0) + 1;
+      await AdminSessionModel.updateOne(
+        { sessionId, adminId, revokedAt: null },
+        { $set: { emailOtpAttempts: nextAttempts } }
+      );
+      return nextAttempts >= maxAttempts ? "locked" : "mismatch";
+    }
+    await AdminSessionModel.updateOne(
+      { sessionId, adminId, revokedAt: null },
+      {
+        $set: {
+          mfaVerified: true,
+          emailOtpHash: null,
+          emailOtpExpiresAt: null,
+          emailOtpAttempts: 0,
+        },
+      }
+    );
+    return "verified";
   }
 
   async revokeAdminSession(

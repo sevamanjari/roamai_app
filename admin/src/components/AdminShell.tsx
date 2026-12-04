@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Compass,
   CreditCard,
+  KeyRound,
   LayoutDashboard,
   LifeBuoy,
   LogOut,
@@ -27,18 +28,20 @@ import {
 import {
   AdminApi,
   AdminApiError,
+  getAdminApiBaseUrl,
   hasPermission,
   setStoredAdminToken,
+  setStoredMfaToken,
 } from "@/lib/apiClient";
 import type { AdminAccountDTO, AdminPermission } from "@/lib/types";
-import { LoadingState } from "./PageStates";
+import { ErrorState, LoadingState } from "./PageStates";
 import { StatusBadge } from "./StatusBadge";
 
 interface NavItem {
   href: string;
   label: string;
   icon: typeof LayoutDashboard;
-  permission: AdminPermission;
+  permission?: AdminPermission;
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -53,6 +56,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/notifications", label: "Notifications", icon: Bell, permission: "admin:notifications:read" },
   { href: "/config", label: "App Config", icon: Settings, permission: "admin:config:read" },
   { href: "/roles", label: "Roles & Admins", icon: ShieldCheck, permission: "admin:roles:read" },
+  { href: "/sessions", label: "Sessions", icon: KeyRound },
   { href: "/audit", label: "Audit Logs", icon: ScrollText, permission: "admin:audit:read" },
 ];
 
@@ -78,15 +82,22 @@ export function AdminShell({
   });
 
   useEffect(() => {
-    if (meQuery.error instanceof AdminApiError && meQuery.error.status === 401) {
+    if (
+      !meQuery.isFetching &&
+      meQuery.error instanceof AdminApiError &&
+      meQuery.error.status === 401
+    ) {
       setStoredAdminToken(null);
+      setStoredMfaToken(null);
+      queryClient.removeQueries({ queryKey: ["admin-me"] });
       router.replace("/login");
     }
-  }, [meQuery.error, router]);
+  }, [meQuery.error, meQuery.isFetching, queryClient, router]);
 
   const handleLogout = async () => {
     await AdminApi.logout().catch(() => {});
     setStoredAdminToken(null);
+    setStoredMfaToken(null);
     queryClient.clear();
     router.replace("/login");
   };
@@ -99,17 +110,50 @@ export function AdminShell({
     );
   }
 
+  const isUnauthorized =
+    meQuery.error instanceof AdminApiError && meQuery.error.status === 401;
+
+  if (meQuery.isError && !isUnauthorized) {
+    return (
+      <div className="mx-auto max-w-2xl space-y-4 p-8">
+        <ErrorState
+          title="Unable to verify administrator session"
+          message={`${
+            meQuery.error instanceof Error
+              ? meQuery.error.message
+              : "Request failed."
+          } (Backend: ${getAdminApiBaseUrl()})`}
+          onRetry={() => meQuery.refetch()}
+        />
+        <div className="text-center">
+          <Link
+            href="/login"
+            className="text-xs font-medium text-[#0F3D56] hover:underline"
+          >
+            Go to Administrator Sign-In
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   if (!meQuery.data?.admin) {
     return (
-      <div className="mx-auto max-w-5xl p-8">
+      <div className="mx-auto max-w-2xl space-y-3 p-8 text-center">
         <LoadingState message="Redirecting to administrator sign-in..." />
+        <Link
+          href="/login"
+          className="inline-block text-xs font-medium text-[#0F3D56] hover:underline"
+        >
+          Click here if not redirected
+        </Link>
       </div>
     );
   }
 
   const admin = meQuery.data.admin;
-  const visibleNav = NAV_ITEMS.filter((item) =>
-    hasPermission(admin, item.permission)
+  const visibleNav = NAV_ITEMS.filter(
+    (item) => !item.permission || hasPermission(admin, item.permission)
   );
 
   const renderNavLinks = (isMobile = false) => (

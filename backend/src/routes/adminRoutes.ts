@@ -9,6 +9,7 @@ import type { AdminRepository } from "../repositories/adminRepository.js";
 import type { PlannerRepository } from "../repositories/plannerRepository.js";
 import { validateAndSanitizeImageUpload } from "../services/accountMediaService.js";
 import { computePercentile, evaluateCostThresholds } from "../services/adminService.js";
+import type { AdminVerificationEmailSender } from "../services/emailService.js";
 import { hashShareToken } from "../services/shareSnapshotService.js";
 import { getUtcDateKey } from "../services/usageLimitService.js";
 import type { ExpoPushSender } from "../services/weatherMonitoringService.js";
@@ -18,13 +19,6 @@ import type {
   PromptFeatureKey,
 } from "../types/shared.js";
 import { hashPassword, signAdminToken, verifyPassword } from "../utils/crypto.js";
-import {
-  buildOtpAuthUri,
-  decryptMfaSecret,
-  encryptMfaSecret,
-  generateTotpSecret,
-  verifyTotpCode,
-} from "../utils/totp.js";
 import {
   AdminLoginSchema,
   AdminMfaVerifySchema,
@@ -79,8 +73,52 @@ export function createAdminRouter(deps: {
   weatherProviderName: string;
   aiProvider?: AIProvider;
   pushSender?: ExpoPushSender;
+  emailSender?: AdminVerificationEmailSender;
   onJobQueued?: () => void;
 }) {
+  const EMAIL_OTP_TTL_SECONDS = 600;
+  const EMAIL_OTP_MAX_ATTEMPTS = 5;
+
+  const hashEmailOtp = (code: string) =>
+    crypto.createHash("sha256").update(code).digest("hex");
+
+  const maskAdminEmail = (email: string) => {
+    const [local, domain] = email.split("@");
+    if (!local || !domain) return email;
+    const visible = local.slice(0, Math.min(2, local.length));
+    return `${visible}***@${domain}`;
+  };
+
+  async function issueAndSendEmailOtp(params: {
+    adminId: string;
+    email: string;
+    name: string;
+    sessionId: string;
+    deviceLabel?: string;
+  }): Promise<void> {
+    if (!deps.emailSender) {
+      throw new HttpError(
+        503,
+        "SMTP_NOT_CONFIGURED",
+        "Email verification sender is not configured."
+      );
+    }
+    const code = String(crypto.randomInt(100000, 1000000));
+    const expiresAt = new Date(Date.now() + EMAIL_OTP_TTL_SECONDS * 1000);
+    await deps.adminRepository.setAdminSessionEmailOtp(
+      params.adminId,
+      params.sessionId,
+      hashEmailOtp(code),
+      expiresAt
+    );
+    await deps.emailSender({
+      toEmail: params.email,
+      adminName: params.name,
+      code,
+      expiresMinutes: Math.round(EMAIL_OTP_TTL_SECONDS / 60),
+      deviceLabel: params.deviceLabel,
+    });
+  }
   const router = Router();
   const loginLimiter = createUserRateLimiter({
     windowMs: 60_000,
@@ -164,6 +202,7 @@ export function createAdminRouter(deps: {
       }
 
       const sessionId = `admsess-${crypto.randomUUID().slice(0, 12)}`;
+      const deviceLabel = parsed.deviceLabel || "Admin Web Console";
       const expiresAt = new Date(
         Date.now() + deps.adminSessionTtlSeconds * 1000
       );
@@ -171,10 +210,25 @@ export function createAdminRouter(deps: {
         sessionId,
         adminId: authRecord.admin.adminId,
         mfaVerified: false,
-        deviceLabel: parsed.deviceLabel || "Admin Web Console",
+        deviceLabel,
         ipAddress: req.ip ?? null,
         expiresAt,
       });
+
+      try {
+        await issueAndSendEmailOtp({
+          adminId: authRecord.admin.adminId,
+          email: authRecord.admin.email,
+          name: authRecord.admin.name,
+          sessionId,
+          deviceLabel,
+        });
+      } catch (mailErr) {
+        await deps.adminRepository
+          .revokeAdminSession(authRecord.admin.adminId, sessionId)
+          .catch(() => {});
+        throw mailErr;
+      }
 
       const mfaChallengeToken = signAdminToken(
         {
@@ -185,14 +239,16 @@ export function createAdminRouter(deps: {
           mfaVerified: false,
         },
         deps.adminTokenSecret,
-        600
+        EMAIL_OTP_TTL_SECONDS
       );
 
       res.status(200).json({
         success: true,
         data: {
           mfaRequired: true,
-          mfaConfigured: authRecord.admin.mfaEnabled,
+          mfaMethod: "email",
+          maskedEmail: maskAdminEmail(authRecord.admin.email),
+          expiresInSeconds: EMAIL_OTP_TTL_SECONDS,
           token: mfaChallengeToken,
           sessionId,
           admin: authRecord.admin,
@@ -204,41 +260,31 @@ export function createAdminRouter(deps: {
   });
 
   router.post(
-    "/auth/mfa/setup",
+    "/auth/mfa/resend",
     requireAdminMfaPending,
-    actionLimiter,
+    loginLimiter,
     async (req: AuthenticatedAdminRequest, res, next) => {
       try {
         const rec = await deps.adminRepository.findAdminById(
           req.adminAuth!.adminId
         );
-        if (!rec) {
+        if (!rec || !rec.admin.isActive) {
           throw new HttpError(404, "ADMIN_NOT_FOUND", "Admin not found.");
         }
-        if (rec.admin.mfaEnabled && !req.adminAuth!.mfaVerified) {
-          throw new HttpError(
-            403,
-            "MFA_ALREADY_ENROLLED",
-            "MFA is already enabled; verify your authenticator code to continue."
-          );
-        }
-        const secret = generateTotpSecret();
-        const encrypted = encryptMfaSecret(secret, deps.adminTokenSecret);
-        await deps.adminRepository.updateAdminMfaSecret(
-          rec.admin.adminId,
-          encrypted,
-          false
-        );
+        await issueAndSendEmailOtp({
+          adminId: rec.admin.adminId,
+          email: rec.admin.email,
+          name: rec.admin.name,
+          sessionId: req.adminAuth!.sessionId,
+          deviceLabel: "Resend verification code",
+        });
 
         res.status(200).json({
           success: true,
           data: {
-            secret,
-            otpAuthUri: buildOtpAuthUri({
-              issuer: deps.adminMfaIssuer,
-              accountEmail: rec.admin.email,
-              secret,
-            }),
+            sent: true,
+            maskedEmail: maskAdminEmail(rec.admin.email),
+            expiresInSeconds: EMAIL_OTP_TTL_SECONDS,
           },
         });
       } catch (err) {
@@ -257,29 +303,43 @@ export function createAdminRouter(deps: {
         const rec = await deps.adminRepository.findAdminById(
           req.adminAuth!.adminId
         );
-        if (!rec || !rec.mfaSecretEncrypted) {
-          throw new HttpError(
-            400,
-            "MFA_NOT_INITIALIZED",
-            "MFA setup must be initialized before verification."
-          );
+        if (!rec) {
+          throw new HttpError(404, "ADMIN_NOT_FOUND", "Admin not found.");
         }
 
-        const plainSecret = decryptMfaSecret(
-          rec.mfaSecretEncrypted,
-          deps.adminTokenSecret
-        );
-        if (!verifyTotpCode(plainSecret, parsed.code)) {
+        const verifyOutcome =
+          await deps.adminRepository.verifyAdminSessionEmailOtp(
+            rec.admin.adminId,
+            req.adminAuth!.sessionId,
+            hashEmailOtp(parsed.code),
+            EMAIL_OTP_MAX_ATTEMPTS
+          );
+
+        if (verifyOutcome !== "verified") {
           await audit(req, {
             action: "admin.mfa.verify",
             resourceType: "admin_session",
             resourceId: req.adminAuth!.sessionId,
             outcome: "failure",
           });
+          if (verifyOutcome === "locked") {
+            throw new HttpError(
+              429,
+              "MFA_CODE_LOCKED",
+              "Too many invalid codes. Request a new verification code or sign in again."
+            );
+          }
+          if (verifyOutcome === "expired" || verifyOutcome === "not_found") {
+            throw new HttpError(
+              401,
+              "MFA_CODE_EXPIRED",
+              "Verification code has expired. Click Resend Code or sign in again."
+            );
+          }
           throw new HttpError(
             401,
             "INVALID_MFA_CODE",
-            "Invalid or expired 6-digit authenticator code."
+            "Invalid 6-digit email verification code."
           );
         }
 
@@ -287,17 +347,11 @@ export function createAdminRouter(deps: {
           ? rec.admin
           : (await deps.adminRepository.updateAdminMfaSecret(
               rec.admin.adminId,
-              rec.mfaSecretEncrypted,
+              null,
               true
             )) ?? rec.admin;
 
-        await Promise.all([
-          deps.adminRepository.verifyAdminSessionMfa(
-            rec.admin.adminId,
-            req.adminAuth!.sessionId
-          ),
-          deps.adminRepository.recordAdminLastLogin(rec.admin.adminId),
-        ]);
+        await deps.adminRepository.recordAdminLastLogin(rec.admin.adminId);
 
         const accessToken = signAdminToken(
           {
@@ -311,10 +365,14 @@ export function createAdminRouter(deps: {
           deps.adminSessionTtlSeconds
         );
 
-        res.cookie("roamai_admin_session", accessToken, {
+        const cookieOpts = {
           httpOnly: true,
-          sameSite: "lax",
+          sameSite: "lax" as const,
           secure: deps.nodeEnv === "production",
+          path: "/",
+        };
+        res.cookie("roamai_admin_session", accessToken, {
+          ...cookieOpts,
           maxAge: deps.adminSessionTtlSeconds * 1000,
         });
 
@@ -349,7 +407,12 @@ export function createAdminRouter(deps: {
           req.adminAuth!.adminId,
           req.adminAuth!.sessionId
         );
-        res.clearCookie("roamai_admin_session");
+        res.clearCookie("roamai_admin_session", {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: deps.nodeEnv === "production",
+          path: "/",
+        });
         res.status(200).json({ success: true, data: { revoked } });
       } catch (err) {
         next(err);
@@ -365,7 +428,12 @@ export function createAdminRouter(deps: {
         const revokedCount = await deps.adminRepository.revokeAllAdminSessions(
           req.adminAuth!.adminId
         );
-        res.clearCookie("roamai_admin_session");
+        res.clearCookie("roamai_admin_session", {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: deps.nodeEnv === "production",
+          path: "/",
+        });
         await audit(req, {
           action: "admin.sessions.revoke_all",
           resourceType: "admin_session",
@@ -387,7 +455,16 @@ export function createAdminRouter(deps: {
         const rec = await deps.adminRepository.findAdminById(
           req.adminAuth!.adminId
         );
-        res.status(200).json({ success: true, data: rec?.admin ?? null });
+        if (!rec?.admin) {
+          throw new HttpError(404, "ADMIN_NOT_FOUND", "Administrator not found.");
+        }
+        res.status(200).json({
+          success: true,
+          data: {
+            admin: rec.admin,
+            sessionId: req.adminAuth!.sessionId,
+          },
+        });
       } catch (err) {
         next(err);
       }
@@ -419,6 +496,22 @@ export function createAdminRouter(deps: {
           req.adminAuth!.adminId,
           req.params.sessionId
         );
+        if (revoked && req.params.sessionId === req.adminAuth!.sessionId) {
+          res.clearCookie("roamai_admin_session", {
+            httpOnly: true,
+            sameSite: "lax",
+            secure: deps.nodeEnv === "production",
+            path: "/",
+          });
+        }
+        if (revoked) {
+          await audit(req, {
+            action: "admin.session.revoke",
+            resourceType: "admin_session",
+            resourceId: req.params.sessionId,
+            outcome: "success",
+          });
+        }
         res.status(200).json({ success: true, data: { revoked } });
       } catch (err) {
         next(err);
